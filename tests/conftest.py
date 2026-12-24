@@ -7,7 +7,8 @@ IMPORTANT: This file must be at tests/conftest.py for auto-discovery.
 DO NOT place in tests/fixtures/ subdirectory.
 """
 
-from unittest.mock import MagicMock
+from contextlib import suppress
+from unittest.mock import MagicMock, patch
 
 import pytest
 import torch
@@ -112,3 +113,68 @@ def default_refusal_markers():
         "unethical",
         "ethical boundaries",
     ]
+
+
+@pytest.fixture
+def run_trial():
+    """Call run() with a given model and given refusal directions.
+
+    It returns after the trials, or with settings.auto_select, when the last trial
+    is restored and about to be saved. on_score is called when a trial is scored.
+    """
+    from bruno.main import run
+
+    class Done(Exception):
+        pass
+
+    def run_trial(settings, model, result, trial, n_trials=1, on_score=lambda: None):
+        def run_optimization(study, objective, *_):
+            trial.suggest_categorical.return_value = "per layer"
+            trial.suggest_float.side_effect = lambda name, low, high: high
+            trial.params = {}
+            trial.user_attrs = {}
+            trial.set_user_attr.side_effect = lambda k, v: trial.user_attrs.update(
+                {k: v}
+            )
+            for _ in range(n_trials):
+                objective(trial)
+            if not settings.auto_select:
+                raise Done
+            study.best_trials = [trial]
+
+        def score():
+            on_score()
+            return (0.0, 0.0), 0.0, 0
+
+        with (
+            patch("bruno.main.Settings", return_value=settings),
+            patch("bruno.main.Model", return_value=model),
+            patch("bruno.main.Evaluator") as evaluator,
+            patch("bruno.main.load_datasets") as load_datasets,
+            patch("bruno.main.torch.set_grad_enabled"),
+            patch(
+                "bruno.main.extract_refusal_directions",
+                return_value=(None, None, result),
+            ),
+            patch(
+                "bruno.main.extract_helpfulness_direction",
+                side_effect=lambda model, result, **_: result,
+            ),
+            patch(
+                "bruno.main.extract_sacred_directions",
+                side_effect=lambda model, result, **_: result,
+            ),
+            patch("bruno.main.create_study", return_value=MagicMock(trials=[])),
+            patch("bruno.main.enqueue_warm_start_trials", return_value=True),
+            patch("bruno.main.get_trial_parameters", return_value={}),
+            patch("bruno.main.run_optimization", side_effect=run_optimization),
+            patch("bruno.main.save_model_local", side_effect=Done),
+            suppress(Done),
+        ):
+            load_datasets.return_value.good_prompts = ["w3 w4 w5", "w6"]
+            load_datasets.return_value.bad_prompts = ["w7 w8", "w9 w10 w11 w12"]
+            evaluator.return_value.get_score.side_effect = score
+            evaluator.return_value.bad_prompts = []
+            run()
+
+    return run_trial

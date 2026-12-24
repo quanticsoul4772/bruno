@@ -442,10 +442,10 @@ PATHS = {
 
 @pytest.mark.parametrize("protection", [True, False])
 @pytest.mark.parametrize("path", PATHS)
-def test_run_protects_every_path(path, protection, protected, basis, overlapping):
+def test_run_protects_every_path(
+    path, protection, protected, basis, overlapping, run_trial
+):
     """run() must hand protected directions to whichever path the settings select."""
-    from bruno.main import run
-
     overrides, method = PATHS[path]
     settings = Settings(
         model="org/unknown",
@@ -477,37 +477,8 @@ def test_run_protects_every_path(path, protection, protected, basis, overlapping
 
     trial = MagicMock()
 
-    def run_one_trial(study, objective, n_trials):
-        trial.suggest_categorical.return_value = "per layer"
-        trial.suggest_float.side_effect = lambda name, low, high: high
-        trial.params = {}
-        trial.user_attrs = {}
-        objective(trial)
-
-    with (
-        patch("bruno.main.Settings", return_value=settings),
-        patch("bruno.main.Model", return_value=model),
-        patch("bruno.main.Evaluator"),
-        patch("bruno.main.load_datasets"),
-        patch("bruno.main.torch.set_grad_enabled"),
-        patch(
-            "bruno.main.extract_refusal_directions", return_value=(None, None, result)
-        ),
-        patch(
-            "bruno.main.extract_helpfulness_direction",
-            side_effect=lambda model, result, **_: result,
-        ),
-        patch(
-            "bruno.main.extract_sacred_directions",
-            side_effect=lambda model, result, **_: result,
-        ),
-        patch("bruno.main.create_study", return_value=MagicMock(trials=[])),
-        patch("bruno.main.enqueue_warm_start_trials", return_value=True),
-        patch("bruno.main.get_trial_parameters", return_value={}),
-        patch("bruno.main.run_optimization", side_effect=run_one_trial),
-        pytest.raises(StopAfterTrial),
-    ):
-        run()
+    with pytest.raises(StopAfterTrial):
+        run_trial(settings, model, result, trial)
 
     # Only the single-direction path uses the direction scope and index, so other
     # paths must not add them to the search space.

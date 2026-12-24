@@ -36,6 +36,7 @@ import os
 import sys
 import time
 import warnings
+from collections.abc import Sequence
 from dataclasses import asdict, replace
 from importlib.metadata import version
 from pathlib import Path
@@ -56,6 +57,7 @@ from huggingface_hub import ModelCard, ModelCardData
 from huggingface_hub.errors import HfHubHTTPError
 from optuna import Trial
 from optuna.exceptions import ExperimentalWarning
+from optuna.trial import FrozenTrial
 from pydantic import ValidationError
 from questionary import Choice, Style
 from rich.traceback import install
@@ -953,7 +955,8 @@ def run():
         direction_index: float | None,
         skip_reload: bool = False,
         gate_strength: float | None = None,
-    ) -> None:
+        failed_moe_passes: Sequence[str] = (),
+    ) -> list[str]:
         """Restore model and apply abliteration based on trial parameters.
 
         This helper function centralizes the abliteration logic to avoid duplication
@@ -964,8 +967,29 @@ def run():
             direction_index: Direction index for global mode, or None for per-layer
             skip_reload: If True, skip model reload (for first trial)
             gate_strength: Strength for MoE gate abliteration (None uses config default)
+            failed_moe_passes: MoE passes to skip, because they failed when the trial
+                was scored
+
+        Returns:
+            The MoE passes that failed or were skipped
         """
-        nonlocal moe_targeted_experts  # Allow modification of outer scope variable
+        failed_moe_passes = list(failed_moe_passes)
+
+        def abliterate_moe_gates() -> None:
+            print("  * Abliterating MoE gates...")
+            gates_ablated = model.abliterate_gates(
+                refusal_directions,
+                strength=effective_gate_strength,
+                layer_profiles=layer_profiles,
+            )
+            print(f"  * Abliterated {gates_ablated} MoE gates")
+
+            # Check routing health after gate ablation
+            if not model.check_routing_health(bad_prompts[:20]):
+                print(
+                    "[yellow]  * Warning: Routing collapsed after gate ablation[/yellow]"
+                )
+                logger.warning("Routing collapsed after gate ablation")
 
         if not skip_reload:
             model.reload_model()
@@ -1015,7 +1039,10 @@ def run():
         # MoE Abliteration Path Selection
         # Two-stage MoE abliteration is the recommended approach for MoE models
         if model.is_moe_model():
-            if settings.use_two_stage_moe_abliteration:
+            if (
+                settings.use_two_stage_moe_abliteration
+                and "two_stage" not in failed_moe_passes
+            ):
                 # Two-stage approach: gate first, re-track, then experts
                 print("  * Using two-stage MoE abliteration...")
                 logger.info(
@@ -1052,30 +1079,19 @@ def run():
                 except MoEAbliterationError as e:
                     print(f"[red]  * Two-stage MoE abliteration failed: {e}[/red]")
                     print("[yellow]  * Falling back to single-pass mode...[/yellow]")
+                    failed_moe_passes.append("two_stage")
+                    model.reload_model()  # Undo the gate edits
                 else:
-                    return  # Two-stage handles all abliteration
+                    return failed_moe_passes  # Two-stage handles all abliteration
 
             # Single-pass MoE abliteration: gate ablation followed by targeted expert ablation
             if settings.use_gate_abliteration:
-                print("  * Abliterating MoE gates...")
-                gates_ablated = model.abliterate_gates(
-                    refusal_directions,
-                    strength=effective_gate_strength,
-                    layer_profiles=layer_profiles,
-                )
-                print(f"  * Abliterated {gates_ablated} MoE gates")
-
-                # Check routing health after gate ablation
-                if not model.check_routing_health(bad_prompts[:20]):
-                    print(
-                        "[yellow]  * Warning: Routing collapsed after gate ablation[/yellow]"
-                    )
-                    logger.warning("Routing collapsed after gate ablation")
+                abliterate_moe_gates()
 
         # MoE Router-Aware Expert Targeting (if enabled and set up)
         # This is the primary abliteration path for MoE models - it handles attention,
         # targeted experts, and shared experts in one pass, so we return after completion.
-        if moe_targeted_experts is not None:
+        if moe_targeted_experts is not None and "targeted" not in failed_moe_passes:
             print("  * Using MoE router-aware expert targeting...")
             logger.info(
                 "Applying MoE router-aware abliteration",
@@ -1101,9 +1117,14 @@ def run():
             except MoEAbliterationError as e:
                 print(f"[red]  * MoE abliteration failed: {e}[/red]")
                 print("[yellow]  * Falling back to standard abliteration...[/yellow]")
-                moe_targeted_experts = None  # Fall through to standard abliteration
+                failed_moe_passes.append("targeted")
+                # Undo the partial edits, but not the gate edits that came before. Keep
+                # the targets, so that other trials still use them.
+                model.reload_model()
+                if settings.use_gate_abliteration:
+                    abliterate_moe_gates()
             else:
-                return  # MoE targeting handles all abliteration
+                return failed_moe_passes  # MoE targeting handles all abliteration
 
         # Phase 6: Circuit-level ablation (if enabled and has circuits)
         if settings.use_circuit_ablation and refusal_circuits:
@@ -1251,6 +1272,27 @@ def run():
                 mpoa_max_scale=settings.mpoa_max_scale,
             )
 
+        return failed_moe_passes
+
+    def restore_scored_trial(
+        trial_params: dict[str, AbliterationParameters], trial: Trial | FrozenTrial
+    ) -> None:
+        """Restore the model of a finished trial with the edits that were scored."""
+        scored = trial.user_attrs.get("failed_moe_passes", [])
+        restored = restore_and_abliterate_trial(
+            trial_params,
+            trial.user_attrs["direction_index"],
+            gate_strength=trial.user_attrs.get(
+                "gate_strength", settings.gate_abliteration_strength
+            ),
+            failed_moe_passes=scored,
+        )
+        if restored != scored:
+            print(
+                "[red]An MoE pass failed that worked when this trial was scored. "
+                "The restored model does not match the scores of the trial.[/]"
+            )
+
     trial_index = 0
     start_time = time.perf_counter()
     oom_count = 0
@@ -1347,9 +1389,10 @@ def run():
             print(f"  * {name} = [bold]{value}[/]")
         print("* Reloading model...")
         print("* Abliterating...")
-        restore_and_abliterate_trial(
+        failed_moe_passes = restore_and_abliterate_trial(
             parameters, direction_index, skip_reload=False, gate_strength=gate_strength
         )
+        trial.set_user_attr("failed_moe_passes", failed_moe_passes)
 
         print("* Evaluating...")
         try:
@@ -1506,13 +1549,7 @@ def run():
                 for k, v in best_trial.user_attrs["parameters"].items()
             }
             print("* Restoring best trial for validation...")
-            restore_and_abliterate_trial(
-                parameters,
-                best_trial.user_attrs["direction_index"],
-                gate_strength=best_trial.user_attrs.get(
-                    "gate_strength", settings.gate_abliteration_strength
-                ),
-            )
+            restore_scored_trial(parameters, best_trial)
             validator.measure_post_abliteration()
             validator.print_summary()
 
@@ -1555,13 +1592,7 @@ def run():
         }
         print("* Reloading model...")
         print("* Abliterating...")
-        restore_and_abliterate_trial(
-            parameters,
-            trial.user_attrs["direction_index"],
-            gate_strength=trial.user_attrs.get(
-                "gate_strength", settings.gate_abliteration_strength
-            ),
-        )
+        restore_scored_trial(parameters, trial)
 
         # Determine save path
         if settings.auto_select_path:
@@ -1685,13 +1716,7 @@ def run():
         }
         print("* Reloading model...")
         print("* Abliterating...")
-        restore_and_abliterate_trial(
-            parameters,
-            trial.user_attrs["direction_index"],
-            gate_strength=trial.user_attrs.get(
-                "gate_strength", settings.gate_abliteration_strength
-            ),
-        )
+        restore_scored_trial(parameters, trial)
 
         while True:
             print()

@@ -1894,7 +1894,8 @@ class TestMoETwoStageAbliteration:
         mock_model.modify_expert_biases.assert_not_called()
 
     def test_abliterate_moe_two_stage_handles_tracking_failure(self):
-        """Test two-stage abliteration handles activation tracking failure gracefully."""
+        """Test two-stage abliteration raises if activation tracking fails."""
+        from bruno.exceptions import MoEAbliterationError
         from bruno.model import AbliterationParameters, Model
 
         mock_model = MagicMock()
@@ -1915,17 +1916,15 @@ class TestMoETwoStageAbliteration:
             ),
         }
 
-        stats = Model.abliterate_moe_two_stage(
-            mock_model,
-            refusal_directions,
-            ["bad"],
-            parameters,
-            mock_evaluator,
-        )
-
-        # Should return early with only gates_ablated populated
-        assert stats["gates_ablated"] == 4
-        assert stats.get("experts_ablated", 0) == 0
+        # main.py falls back to another path on this error
+        with pytest.raises(MoEAbliterationError):
+            Model.abliterate_moe_two_stage(
+                mock_model,
+                refusal_directions,
+                ["bad"],
+                parameters,
+                mock_evaluator,
+            )
 
 
 class TestMoEExpertComplianceScores:

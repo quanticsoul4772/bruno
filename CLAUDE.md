@@ -128,7 +128,7 @@ For dense models, `restore_and_abliterate_trial()` in `main.py` runs the first p
 
 With default settings, 5-7 are not reached. Only path 7 uses `direction_scope` and `direction_index`, so Optuna samples them only if that path is selected.
 
-MoE models use two-stage or targeted expert ablation instead.
+MoE models use two-stage or targeted expert ablation instead. If that fails, the model is reloaded and the paths above edit all experts. The trial records the failed passes in `failed_moe_passes`, and restoring the trial skips them.
 
 ### Protected Directions
 
@@ -308,6 +308,13 @@ Breaks environment. Use `--upgrade` instead. If broken: `pip install "transforme
 
 ### Left Padding
 Prompts must be padded on the left. With right padding, shorter prompts in a batch end in pad tokens, which changes residuals, generated text and KL divergence. `Model` sets `padding_side`; do not rely on the tokenizer's default, which is often `right`.
+
+### MoE Layouts
+Transformers 5 keeps all experts of a layer in one tensor (`mlp.experts.down_proj`), and routers return `(logits, scores, indices)`. gpt-oss stores its expert matrices transposed. Do not loop over `mlp.experts` or read the router output by position. Use `get_moe_block()`, `get_router()`, `get_selected_experts()`, `get_expert_matrices()` and `get_shared_expert_matrices()` in `model.py`. `get_layer_matrices()` raises an error if a layer has experts that these functions cannot reach. `tests/unit/test_moe.py` runs them on the real Transformers classes.
+
+The routers of HunYuan, Gemma 4, AFMoE and ZAYA keep their weights in a submodule. Their gates are not edited, only attention and experts.
+
+`use_bias_manipulation` only looks for `e_score_correction`. Transformers calls this buffer `e_score_correction_bias`, so the setting has no effect on its built-in models.
 
 ### Logger Keyword Arguments
 `get_logger()` returns a standard `logging.Logger` unless structured logging is on. Extra keyword arguments such as `logger.warning("msg", layers=3)` raise `TypeError` when that level is enabled. Use `logger.warning("msg: layers=%d", 3)`. Existing `info` and `debug` calls still use the keyword form, so they fail if those levels are enabled.
