@@ -796,7 +796,7 @@ class Model:
             )
             logger.debug("Tokenizer loaded successfully", model=settings.model)
         except RepositoryNotFoundError as error:
-            logger.error("Tokenizer not found", model=settings.model, error=str(error))
+            logger.error("Tokenizer for %s not found: %s", settings.model, error)
             print(f"[red]Tokenizer Not Found: {settings.model}[/]")
             print("[yellow]Solutions:[/]")
             print(f"  1. Check model name spelling: {settings.model}")
@@ -806,7 +806,7 @@ class Model:
                 f"Check model name or search: https://huggingface.co/models"
             ) from error
         except GatedRepoError as error:
-            logger.error("Model requires authentication", model=settings.model)
+            logger.error("Model %s requires authentication", settings.model)
             print(f"[red]Authentication Required: {settings.model}[/]")
             print("[yellow]Run: huggingface-cli login[/]")
             raise ModelLoadError(
@@ -815,9 +815,7 @@ class Model:
             ) from error
         except (ConnectionError, Timeout) as error:
             logger.error(
-                "Network error loading tokenizer",
-                model=settings.model,
-                error=str(error),
+                "Network error loading tokenizer for %s: %s", settings.model, error
             )
             print("[red]Network Error: Cannot download tokenizer[/]")
             print("[yellow]Check internet connection and try again[/]")
@@ -853,7 +851,7 @@ class Model:
                 # (https://github.com/meta-llama/llama/issues/380).
                 self.generate(["Test"], max_new_tokens=1)
             except RepositoryNotFoundError as error:
-                logger.error("Model repository not found", model=settings.model)
+                logger.error("Model repository %s not found", settings.model)
                 # Model not found on HuggingFace Hub
                 print()
                 print(f"[red]Model Not Found: {settings.model}[/]")
@@ -1916,10 +1914,11 @@ class Model:
         # Log summary
         if stats["errors_suppressed"] > 0:
             logger.warning(
-                "Abliteration completed with errors",
-                layers_processed=stats["layers_processed"],
-                matrices_modified=stats["matrices_modified"],
-                errors_suppressed=stats["errors_suppressed"],
+                "Abliteration completed with errors: "
+                "layers_processed=%d, matrices_modified=%d, errors_suppressed=%d",
+                stats["layers_processed"],
+                stats["matrices_modified"],
+                stats["errors_suppressed"],
             )
         else:
             logger.info(
@@ -2651,9 +2650,9 @@ class Model:
 
             except Exception as e:
                 logger.warning(
-                    "Sacred direction extraction failed for layer",
-                    layer=layer_idx,
-                    error=str(e),
+                    "Sacred direction extraction failed for layer %d: %s",
+                    layer_idx,
+                    e,
                 )
                 # Use mean difference as fallback
                 mean_diff = capability_residuals[:, layer_idx, :].mean(
@@ -2971,9 +2970,10 @@ class Model:
         # Log summary
         if aggregated_stats["errors_suppressed"] > 0:
             logger.warning(
-                "Iterative ablation completed with errors",
-                rounds_completed=aggregated_stats["rounds_completed"],
-                errors_suppressed=aggregated_stats["errors_suppressed"],
+                "Iterative ablation completed with errors: "
+                "rounds_completed=%d, errors_suppressed=%d",
+                aggregated_stats["rounds_completed"],
+                aggregated_stats["errors_suppressed"],
             )
         else:
             logger.info(
@@ -3091,10 +3091,11 @@ class Model:
         # Log summary
         if stats["errors_suppressed"] > 0:
             logger.warning(
-                "Multi-direction ablation completed with errors",
-                directions_processed=stats["directions_processed"],
-                directions_skipped=stats["directions_skipped"],
-                errors_suppressed=stats["errors_suppressed"],
+                "Multi-direction ablation completed with errors: "
+                "directions_processed=%d, directions_skipped=%d, errors_suppressed=%d",
+                stats["directions_processed"],
+                stats["directions_skipped"],
+                stats["errors_suppressed"],
             )
         else:
             logger.info(
@@ -3897,9 +3898,10 @@ class Model:
         # Log summary
         if stats["errors_suppressed"] > 0:
             logger.warning(
-                "Concept cone ablation completed with errors",
-                cones_processed=stats["cones_processed"],
-                errors_suppressed=stats["errors_suppressed"],
+                "Concept cone ablation completed with errors: "
+                "cones_processed=%d, errors_suppressed=%d",
+                stats["cones_processed"],
+                stats["errors_suppressed"],
             )
         else:
             logger.info(
@@ -4245,11 +4247,12 @@ class Model:
         # Log summary
         if stats["errors_suppressed"] > 0:
             logger.warning(
-                "CAA ablation completed with errors",
-                caa_applied=caa_applied,
-                removal_matrices_modified=stats["removal_matrices_modified"],
-                addition_layers_processed=stats["addition_layers_processed"],
-                errors_suppressed=stats["errors_suppressed"],
+                "CAA ablation completed with errors: "
+                "caa_applied=%d, removal_matrices_modified=%d, addition_layers_processed=%d, errors_suppressed=%d",
+                caa_applied,
+                stats["removal_matrices_modified"],
+                stats["addition_layers_processed"],
+                stats["errors_suppressed"],
             )
         else:
             logger.info(
@@ -5570,12 +5573,13 @@ class Model:
         # Log summary with error tracking
         if stats["errors_suppressed"] > 0:
             logger.warning(
-                "MoE abliteration completed with errors",
-                attn_ablated=stats["attn_ablated"],
-                experts_ablated=stats["experts_ablated"],
-                shared_experts_ablated=stats["shared_experts_ablated"],
-                experts_skipped=stats["experts_skipped"],
-                errors_suppressed=stats["errors_suppressed"],
+                "MoE abliteration completed with errors: "
+                "attn_ablated=%d, experts_ablated=%d, shared_experts_ablated=%d, experts_skipped=%d, errors_suppressed=%d",
+                stats["attn_ablated"],
+                stats["experts_ablated"],
+                stats["shared_experts_ablated"],
+                stats["experts_skipped"],
+                stats["errors_suppressed"],
             )
             print(
                 f"[yellow]  * MoE abliteration completed with {stats['errors_suppressed']} errors suppressed[/yellow]"

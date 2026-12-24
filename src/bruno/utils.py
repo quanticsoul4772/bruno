@@ -89,16 +89,20 @@ def retry_with_backoff(
                     if attempt < max_retries:
                         delay = min(base_delay * (exponential_base**attempt), max_delay)
                         logger.warning(
-                            f"Retry {attempt + 1}/{max_retries} after {delay:.1f}s",
-                            error=str(e),
-                            func=func.__name__,
+                            "Retry %d/%d of %s after %.1fs: %s",
+                            attempt + 1,
+                            max_retries,
+                            func.__name__,
+                            delay,
+                            e,
                         )
                         time.sleep(delay)
                     else:
                         logger.error(
-                            f"All {max_retries} retries exhausted",
-                            error=str(e),
-                            func=func.__name__,
+                            "All %d retries of %s exhausted: %s",
+                            max_retries,
+                            func.__name__,
+                            e,
                         )
             raise last_exception
 

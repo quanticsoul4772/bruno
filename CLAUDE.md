@@ -306,7 +306,7 @@ Config files must be in `src/<package>/` directory. Verify: `unzip -l dist/*.whl
 Breaks environment. Use `--upgrade` instead. If broken: `pip install "transformers>=5.15.0"`.
 
 ### Logger Keyword Arguments
-`get_logger()` returns a standard `logging.Logger` unless structured logging is on. Extra keyword arguments such as `logger.warning("msg", layers=3)` raise `TypeError` when that level is enabled. Use `logger.warning("msg: layers=%d", 3)`. Existing calls in `model.py` still use the keyword form.
+`get_logger()` returns a standard `logging.Logger` unless structured logging is on. Extra keyword arguments such as `logger.warning("msg", layers=3)` raise `TypeError` when that level is enabled. Use `logger.warning("msg: layers=%d", 3)`. Existing `info` and `debug` calls still use the keyword form, so they fail if those levels are enabled.
 
 ### Multi-Agent Swarm (Separated)
 The swarm CLI (`bruno-swarm`) has been moved to its own repository: `bruno-swarm`. See that project for CrewAI agent orchestration, Modelfiles, and swarm examples. Models are hosted at `rawcell/bruno-swarm-models` on HuggingFace.
