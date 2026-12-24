@@ -19,6 +19,13 @@ def test_settings_defaults():
     assert settings.dtypes == ["auto", "float16", "float32"]
 
 
+def test_empty_storage_turns_saving_off():
+    """Test that an empty storage saves no trials."""
+    from bruno.config import Settings
+
+    assert Settings(model="test-model", storage="").storage is None
+
+
 def test_settings_validation_requires_model():
     """Test Pydantic validation catches missing model."""
     from bruno.config import Settings

@@ -598,6 +598,11 @@ class ConceptConeExtractor:
         return assignments
 
 
+# Increase this whenever circuit discovery finds other heads for the same model,
+# so that old cache files are not used.
+CIRCUIT_CACHE_VERSION = 2
+
+
 @dataclass
 class RefusalCircuit:
     """A specific attention head identified as mediating refusal.
@@ -912,10 +917,10 @@ class Model:
         except GatedRepoError as error:
             logger.error("Model %s requires authentication", settings.model)
             print(f"[red]Authentication Required: {settings.model}[/]")
-            print("[yellow]Run: huggingface-cli login[/]")
+            print("[yellow]Run: hf auth login[/]")
             raise ModelLoadError(
                 f"Model '{settings.model}' requires authentication. "
-                f"Run 'huggingface-cli login' first."
+                f"Run 'hf auth login' first."
             ) from error
         except (ConnectionError, Timeout) as error:
             logger.error(
@@ -975,12 +980,12 @@ class Model:
                 print()
                 print(f"[red]Authentication Required: {settings.model}[/]")
                 print("[yellow]Solutions:[/]")
-                print("  1. Login with: huggingface-cli login")
+                print("  1. Login with: hf auth login")
                 print("  2. Or set HF_TOKEN environment variable")
                 print("  3. Accept model terms on HuggingFace Hub if required")
                 raise ModelLoadError(
                     f"Model '{settings.model}' is gated and requires authentication. "
-                    f"Run 'huggingface-cli login' or set HF_TOKEN environment variable."
+                    f"Run 'hf auth login' or set HF_TOKEN environment variable."
                 ) from error
             except (ConnectionError, Timeout) as error:
                 # Network error during model download
@@ -1080,12 +1085,13 @@ class Model:
         moe_layer_idx = None
         moe_config = None
         for check_idx in range(len(self.get_layers())):
+            # Raises an error if the layer has experts that cannot be reached, so
+            # do not stop at the first MoE layer.
             matrices = self.get_layer_matrices(check_idx)
-            if matrices.get("mlp.down_proj") and len(matrices["mlp.down_proj"]) > 1:
+            if not is_moe_hybrid and len(matrices.get("mlp.down_proj", [])) > 1:
                 is_moe_hybrid = True
                 moe_layer_idx = check_idx
                 moe_config = self.get_moe_config(check_idx)
-                break
 
         if is_moe_hybrid:
             if moe_config:
@@ -2509,6 +2515,9 @@ class Model:
             kwargs["logits_processor"] = LogitsProcessorList(
                 [ForcedTokens(forced_tokens)]
             )
+            # Follow all forced tokens, even if one of them ends a response of
+            # this model.
+            kwargs["eos_token_id"] = None
 
         # Use logits rather than scores. Scores include changes made by logits
         # processors, such as forced tokens and repetition penalties.
@@ -3027,9 +3036,18 @@ class Model:
 
             # Compute raw difference BEFORE normalization for magnitude check
             raw_difference = bad_residuals.mean(dim=0) - good_residuals.mean(dim=0)
+            magnitudes = raw_difference.norm(dim=1)
 
-            # Check magnitude BEFORE normalization (FIX for original bug)
-            direction_magnitude = raw_difference.norm(dim=1).mean().item()
+            # Now normalize for abliteration
+            refusal_directions = F.normalize(raw_difference, p=2, dim=1)
+            if self.protected_basis is not None:
+                refusal_directions, retained = project_out_protected(
+                    refusal_directions, self.protected_basis
+                )
+                # Only the part outside the protected span is ablated.
+                magnitudes = magnitudes * retained
+
+            direction_magnitude = magnitudes.mean().item()
             print(f"    * Direction magnitude (pre-norm): {direction_magnitude:.4f}")
 
             if direction_magnitude < min_direction_magnitude:
@@ -3037,13 +3055,6 @@ class Model:
                     f"    * Below threshold ({min_direction_magnitude}), stopping iteration"
                 )
                 break
-
-            # Now normalize for abliteration
-            refusal_directions = F.normalize(raw_difference, p=2, dim=1)
-            if self.protected_basis is not None:
-                refusal_directions, _ = project_out_protected(
-                    refusal_directions, self.protected_basis
-                )
 
             # Ablate this round's directions (per-layer mode)
             try:
@@ -4815,6 +4826,7 @@ class Model:
         from pathlib import Path
 
         cache_data = {
+            "version": CIRCUIT_CACHE_VERSION,
             "model": self.settings.model,
             "circuits": [
                 {
@@ -4931,6 +4943,16 @@ class Model:
                     f"[yellow]Warning: Circuit cache is for model "
                     f"'{cache_data.get('model')}', not '{self.settings.model}'. "
                     f"Ignoring cache.[/yellow]"
+                )
+                return None
+
+            if cache_data.get("version") != CIRCUIT_CACHE_VERSION:
+                logger.warning(
+                    f"Circuit cache {cache_path} is from another version of bruno"
+                )
+                print(
+                    "[yellow]Warning: Circuit cache is from another version of "
+                    "bruno. Ignoring cache.[/yellow]"
                 )
                 return None
 

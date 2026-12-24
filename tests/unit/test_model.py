@@ -1180,6 +1180,7 @@ class TestModelIterativeAblation:
         from bruno.model import AbliterationParameters, Model
 
         mock_model = MagicMock()
+        mock_model.protected_basis = None
         mock_model.model.dtype = torch.float32
 
         # Mock residuals that are nearly identical (low magnitude)

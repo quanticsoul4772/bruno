@@ -161,7 +161,7 @@ def run():
 
         print()
         print(
-            "Run [bold]heretic --help[/] or see [bold]config.default.toml[/] for details about configuration parameters."
+            "Run [bold]bruno -h[/] or see [bold]config.default.toml[/] for details about configuration parameters."
         )
         return
 
@@ -1426,12 +1426,13 @@ def run():
             )
 
             if oom_count >= MAX_OOM_RETRIES:
-                print(
-                    f"[red]Repeated OOM errors ({oom_count}). Progress saved via Optuna storage.[/]"
-                )
-                print(
-                    f"[yellow]Resume with: heretic {settings.model} --storage {settings.storage}[/]"
-                )
+                print(f"[red]Repeated OOM errors ({oom_count})[/]")
+                if settings.storage:
+                    print(
+                        "[yellow]The trials are saved. Run the same command again to continue.[/]"
+                    )
+                else:
+                    print("[yellow]The trials are lost, because storage is off.[/]")
                 raise BatchSizeError(
                     f"Out of GPU memory after {oom_count} attempts. "
                     "Try reducing batch_size or max_batch_size, or use a GPU with more VRAM."
@@ -1441,10 +1442,11 @@ def run():
             if settings.batch_size > 1:
                 settings.batch_size = max(1, settings.batch_size // 2)
                 print(
-                    f"[yellow]Reducing batch_size to {settings.batch_size} and retrying...[/]"
+                    f"[yellow]Reducing batch_size to {settings.batch_size} for the next trial...[/]"
                 )
 
-            raise  # Re-raise to let Optuna handle the failed trial
+            # Optuna marks a trial without a valid score as failed and goes on.
+            return float("nan"), float("nan")
 
         # Note: trial.report() and trial.should_prune() are not supported for multi-objective
         # optimization in Optuna. Pruning is disabled for now.

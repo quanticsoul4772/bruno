@@ -15,7 +15,7 @@ workflow into discrete, testable phases:
 Usage:
     from bruno.phases import DatasetBundle, DirectionExtractionResult
     from bruno.phases.dataset_loading import load_datasets
-    from bruno.phases.direction_extraction import extract_directions
+    from bruno.phases.direction_extraction import extract_refusal_directions
     from bruno.phases.gguf_conversion import convert_and_quantize
 """
 

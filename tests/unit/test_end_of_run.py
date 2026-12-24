@@ -1,11 +1,14 @@
 """Tests for what happens after the trials: summary and upload."""
 
+from contextlib import nullcontext
 from unittest.mock import MagicMock, patch
 
 import pytest
 import torch
 
+import bruno.main
 from bruno.config import Settings
+from bruno.exceptions import BatchSizeError
 from bruno.phases import DirectionExtractionResult
 from bruno.summary import AbliterationSummary
 from bruno.utils import get_readme_intro
@@ -29,7 +32,7 @@ def run_to_end(run_trial, monkeypatch):
     """
     monkeypatch.setattr("sys.argv", ["bruno"])
 
-    def run_to_end(menu=(), other_trial=False, **settings):
+    def run_to_end(menu=(), other_trial=False, trials=None, **settings):
         settings = Settings(
             model="org/tiny",
             use_activation_calibration=False,
@@ -51,7 +54,7 @@ def run_to_end(run_trial, monkeypatch):
         if other_trial:
             selected = MagicMock(user_attrs=OTHER_TRIAL)
         menu = [selected, *menu, None] if menu else ()
-        run_trial(settings, model, result, trial, menu=menu)
+        run_trial(settings, model, result, trial, menu=menu, **(trials or {}))
         return model, trial
 
     return run_to_end
@@ -189,4 +192,33 @@ def test_summary_shows_refusals(initial, best, expected, capsys):
         initial_refusals=initial,
         best_parameters={},
     ).print_report()
+    assert expected in " ".join(capsys.readouterr().out.split())
+
+
+@pytest.mark.parametrize(("n_errors", "batch_size"), [(1, 4), (2, 2), (3, 2)])
+def test_run_goes_on_after_out_of_memory(run_to_end, n_errors, batch_size):
+    """The batch size is halved, and the third error ends the run."""
+    sizes = []
+
+    def on_score():
+        sizes.append(bruno.main.Settings().batch_size)
+        if len(sizes) <= n_errors:
+            raise torch.cuda.OutOfMemoryError
+
+    expected = pytest.raises(BatchSizeError) if n_errors == 3 else nullcontext()
+    with expected:
+        run_to_end(trials={"n_trials": 4, "on_score": on_score}, batch_size=8)
+    assert len(sizes) == (3 if n_errors == 3 else 4)
+    assert sizes[-1] == batch_size
+
+
+@pytest.mark.parametrize(
+    ("storage", "expected"),
+    [("sqlite:///x.db", "Run the same command again"), ("", "The trials are lost")],
+)
+def test_message_after_repeated_out_of_memory(run_to_end, capsys, storage, expected):
+    """The message says how to continue, or that the trials are lost."""
+    on_score = MagicMock(side_effect=torch.cuda.OutOfMemoryError)
+    with pytest.raises(BatchSizeError):
+        run_to_end(trials={"n_trials": 4, "on_score": on_score}, storage=storage)
     assert expected in " ".join(capsys.readouterr().out.split())

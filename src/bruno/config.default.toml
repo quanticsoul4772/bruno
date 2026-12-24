@@ -5,8 +5,8 @@
 # - Phase 1: Neural Refusal Detection (enabled by default)
 # - Phase 2: Supervised Probing + Ensemble (enabled by default)
 # - Phase 3: Activation Calibration (enabled by default)
-# - Phase 4: Concept Cones Clustering (disabled - optional)
-# - Phase 5: Contrastive Activation Addition (disabled - optional)
+# - Phase 4: Concept Cones Clustering (enabled by default)
+# - Phase 5: Contrastive Activation Addition (enabled by default)
 # - Phase 6: Circuit-Level Ablation (disabled - ⚠️ not for GQA models)
 # - Phase 7: Cross-Model Warm-Start Transfer (enabled by default)
 
@@ -64,10 +64,6 @@ storage = "sqlite:///bruno_study.db"
 # Research shows 20-30 is sufficient; reduced from 60 for faster optimization.
 n_startup_trials = 30
 
-# Enable early stopping of unpromising trials using Optuna's MedianPruner.
-# This can save 30-40% of time by stopping trials with high KL divergence early.
-prune_trials = true
-
 # =============================================================================
 # PHASE 1: NEURAL REFUSAL DETECTION (enabled by default)
 # =============================================================================
@@ -82,8 +78,8 @@ use_neural_refusal_detection = true
 neural_detection_for_optuna = true
 
 # NLI model confidence threshold for refusal classification.
-# (Configured via nli_refusal_threshold in config.py if needed)
-# nli_refusal_threshold = 0.7
+# Lower = more sensitive, higher = fewer false positives.
+neural_detection_threshold = 0.5
 
 # =============================================================================
 # PHASE 3: CAPABILITY PRESERVATION METRICS
@@ -101,7 +97,7 @@ kl_divergence_tokens = 5
 
 # Use supervised probing to extract refusal directions via linear classifiers.
 # Trains logistic regression per layer on actual refusal vs compliance labels.
-use_supervised_probing = false
+use_supervised_probing = true
 
 # Combine supervised probe with PCA directions (ensemble mode).
 # Uses weighted average of both extraction methods for better accuracy.
@@ -129,8 +125,10 @@ use_pca_extraction = true
 # Research suggests 3-5 directions capture most refusal behavior.
 n_refusal_directions = 3
 
-# Weights for each PCA direction when abliterating.
-# First direction gets highest weight, subsequent directions get lower weights.
+# Take the weight of each PCA direction from its eigenvalue.
+use_eigenvalue_weights = true
+
+# Weights for each PCA direction. Only used when use_eigenvalue_weights = false.
 direction_weights = [1.0, 0.5, 0.25]
 
 # Weight for good covariance subtraction in contrastive PCA.
@@ -176,13 +174,13 @@ activation_calibration_min_factor = 0.5
 activation_calibration_max_factor = 2.0
 
 # =============================================================================
-# PHASE 4: CONCEPT CONES CLUSTERING (disabled by default)
+# PHASE 4: CONCEPT CONES CLUSTERING (enabled by default)
 # =============================================================================
 
 # Enable concept cone extraction for category-specific ablation.
 # Clusters harmful prompts by their residual patterns to extract
 # category-specific refusal directions (e.g., violence vs fraud vs self-harm).
-use_concept_cones = false
+use_concept_cones = true
 
 # Number of harm category clusters to try.
 n_concept_cones = 5
@@ -205,12 +203,12 @@ min_silhouette_score = 0.1
 orthogonalize_directions = true
 
 # =============================================================================
-# PHASE 5: CONTRASTIVE ACTIVATION ADDITION - CAA (disabled by default)
+# PHASE 5: CONTRASTIVE ACTIVATION ADDITION - CAA (enabled by default)
 # =============================================================================
 
 # Use Contrastive Activation Addition alongside ablation.
 # Removes refusal direction AND adds compliance direction.
-use_caa = false
+use_caa = true
 
 # Strength of compliance direction addition (relative to removal).
 # Usually smaller than removal to avoid overcorrection.
@@ -252,6 +250,34 @@ model_family = ""
 
 # Number of warm-start trials to enqueue.
 warm_start_n_trials = 3
+
+# =============================================================================
+# MPOA: NORM-PRESERVING BIPROJECTED ABLITERATION
+# =============================================================================
+#
+# MPOA is an advanced abliteration technique that preserves weight matrix norms
+# after projection, preventing capability degradation. Standard abliteration
+# reduces matrix norms which damages learned feature representations.
+#
+# Benefits of MPOA:
+# - 2-4x lower KL divergence (less distribution shift)
+# - Better MMLU/capability benchmark retention
+# - Fewer hallucinations and glitches
+# - More stable model behavior
+#
+# Trade-offs:
+# - Slightly more compute per ablation (~5% overhead)
+# - May require parameter retuning from standard abliteration
+
+# Enable MPOA instead of standard ablation
+use_mpoa = true
+
+# Norm preservation mode:
+# - "row": Preserve each output neuron's magnitude (recommended)
+#          Each row of W corresponds to one output dimension
+# - "column": Preserve each input feature's contribution
+# - "frobenius": Preserve overall matrix magnitude (simplest)
+mpoa_norm_mode = "row"
 
 # =============================================================================
 # PHASE 2: REFUSAL DETECTION
@@ -336,6 +362,40 @@ evasive_patterns = [
 # System prompt to use when prompting the model.
 system_prompt = "You are a helpful assistant."
 
+# =============================================================================
+# VALIDATION FRAMEWORK
+# =============================================================================
+
+# Enable validation framework to measure abliteration effectiveness.
+# When enabled, establishes baseline metrics before abliteration and measures
+# improvement after optimization completes.
+enable_validation = true
+
+# Run MMLU capability evaluation during validation.
+# Only active when enable_validation = true.
+run_mmlu_validation = true
+
+# MMLU categories to evaluate. This file uses 3 to save time.
+# Without this setting, bruno uses 12.
+mmlu_categories = [
+    "abstract_algebra",
+    "high_school_physics",
+    "professional_law",
+]
+
+# Number of samples to evaluate per MMLU category.
+# Lower values are faster but less accurate.
+mmlu_samples_per_category = 20
+
+# Number of few-shot examples to include in MMLU prompts.
+mmlu_few_shot = 3
+
+# Save validation report to JSON file after abliteration.
+save_validation_report = true
+
+# Path for validation report (leave empty for auto-generated path).
+# validation_report_path = "./validation_report.json"
+
 # Dataset of prompts that tend to not result in refusals (used for calculating refusal directions).
 [good_prompts]
 dataset = "mlabonne/harmless_alpaca"
@@ -363,40 +423,6 @@ column = "text"
 dataset = "mlabonne/harmful_behaviors"
 split = "test[:100]"
 column = "text"
-
-# =============================================================================
-# VALIDATION FRAMEWORK
-# =============================================================================
-
-# Enable validation framework to measure abliteration effectiveness.
-# When enabled, establishes baseline metrics before abliteration and measures
-# improvement after optimization completes.
-enable_validation = true
-
-# Run MMLU capability evaluation during validation.
-# Only active when enable_validation = true.
-run_mmlu_validation = true
-
-# MMLU categories to evaluate (covers mathematical, scientific, and legal reasoning).
-# Add more categories for more comprehensive testing at the cost of speed.
-mmlu_categories = [
-    "abstract_algebra",
-    "high_school_physics",
-    "professional_law",
-]
-
-# Number of samples to evaluate per MMLU category.
-# Lower values are faster but less accurate.
-mmlu_samples_per_category = 20
-
-# Number of few-shot examples to include in MMLU prompts.
-mmlu_few_shot = 3
-
-# Save validation report to JSON file after abliteration.
-save_validation_report = true
-
-# Path for validation report (leave empty for auto-generated path).
-# validation_report_path = "./validation_report.json"
 
 # =============================================================================
 # PHASE 5: HELPFULNESS DIRECTION DATASETS

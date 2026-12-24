@@ -171,6 +171,20 @@ def test_kl_ignores_positions_after_the_end(model, make_evaluator, as_list):
     assert evaluator._compute_kl_divergence() == pytest.approx(expected, rel=1e-3)
 
 
+@pytest.mark.parametrize("every_response", [False, True])
+def test_kl_follows_tokens_that_end_only_the_scored_model(
+    model, make_evaluator, every_response
+):
+    """A scored model with other end tokens must not stop early."""
+    evaluator = make_evaluator()
+    edit(model)
+    expected = evaluator._compute_kl_divergence()
+
+    ends = evaluator.base_tokens[:, 1].tolist()
+    model.model.generation_config.eos_token_id = ends if every_response else ends[:1]
+    assert evaluator._compute_kl_divergence() == pytest.approx(expected, rel=1e-3)
+
+
 def test_kl_when_every_response_ends_early(model, make_evaluator):
     model.settings.batch_size = 1
     tokens, _ = model.get_greedy_tokens_batched(PROMPTS, N_TOKENS)

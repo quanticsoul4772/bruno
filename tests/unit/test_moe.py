@@ -154,6 +154,21 @@ def build(monkeypatch):
 
 
 @pytest.fixture
+def load_changed(monkeypatch):
+    def load_changed(model: Model) -> Model:
+        """Load a model whose layers were changed after it was built."""
+        monkeypatch.setattr(
+            "bruno.model.AutoModelForCausalLM.from_pretrained",
+            lambda *_, **__: model.model,
+        )
+        # The changed model cannot run. Only its layout matters here.
+        monkeypatch.setattr(Model, "generate", lambda *_, **__: None)
+        return Model(model.settings)
+
+    return load_changed
+
+
+@pytest.fixture
 def directions() -> torch.Tensor:
     torch.manual_seed(3)
     return torch.nn.functional.normalize(torch.randn(N_LAYERS + 1, HIDDEN), dim=1)
@@ -337,24 +352,26 @@ def test_inaccessible_experts_raise_before_the_first_edit(
         assert torch.equal(value, original[key])
 
 
-def test_unknown_shared_expert_layout_fails_at_load(build):
-    model = build("Qwen2Moe")
-    block = model.get_layers()[0].mlp
+@pytest.mark.parametrize("index", [0, N_LAYERS - 1])
+def test_unknown_shared_expert_layout_fails_at_load(build, load_changed, index):
+    model = build("Qwen2Moe", cache_weights=False)
+    block = model.get_layers()[index].mlp
     block.shared_expert.output = block.shared_expert.down_proj
     del block.shared_expert.down_proj
     with pytest.raises(ModelInferenceError, match="Cannot access the expert weights"):
-        model.get_layer_matrices(0)
+        load_changed(model)
 
 
-def test_unknown_expert_layout_fails_at_load(build):
+@pytest.mark.parametrize("index", [0, N_LAYERS - 1])
+def test_unknown_expert_layout_fails_at_load(build, load_changed, index):
     """Experts that bruno cannot reach must not be skipped without an error."""
-    model = build("Gemma4")
-    layer = model.get_layers()[0]
+    model = build("Gemma4", cache_weights=False)
+    layer = model.get_layers()[index]
     layer.other = torch.nn.Module()
     layer.other.experts = layer.experts
     del layer.experts
     with pytest.raises(ModelInferenceError, match="Cannot access the expert weights"):
-        model.get_layer_matrices(0)
+        load_changed(model)
 
 
 def test_dense_granite_is_not_moe(build):

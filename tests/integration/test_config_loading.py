@@ -233,6 +233,26 @@ class TestShowConfigCommand:
         assert "200" in output or "n_trials" in output.lower()
         assert "test_study" in output or "study" in output.lower()
 
+    @pytest.mark.parametrize(
+        ("args", "model"),
+        [
+            ([], "org/from-file"),
+            (["--model", "org/tiny"], "org/tiny"),
+            (["--model=org/tiny"], "org/tiny"),
+            (["org/tiny"], "org/tiny"),
+        ],
+    )
+    def test_command_shows_the_model(self, monkeypatch, tmp_path, capsys, args, model):
+        """The command starts, and the command line wins over config.toml."""
+        from bruno.cli import cli
+
+        config = tmp_path / "config.toml"
+        config.write_text('model = "org/from-file"', encoding="utf-8")
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr("sys.argv", ["bruno", "show-config", *args])
+        cli(standalone_mode=False)
+        assert f"model: {model}" in capsys.readouterr().out
+
 
 class TestLogEffectiveSettings:
     """Test log_effective_settings function."""

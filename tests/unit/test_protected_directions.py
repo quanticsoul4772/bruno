@@ -360,6 +360,18 @@ def test_ablation_path_leaves_protected_span_unchanged(
     assert n_edited == N_LAYERS if path == "circuits" else n_edited == len(before)
 
 
+def test_iterative_stops_if_only_the_protected_part_is_strong(tiny_model, basis):
+    """The limit applies to the part that is ablated."""
+    tiny_model.protected_basis = basis
+    difference = 3 * basis[:, 0] + 0.05 * unit(N_STATES, DIM)
+    residuals = [torch.zeros(1, N_STATES, DIM), difference.unsqueeze(0)]
+    with patch.object(tiny_model, "get_residuals_batched", side_effect=residuals):
+        _, _, stats = tiny_model.abliterate_iterative(
+            ["good"], ["bad"], parameters(), max_rounds=1
+        )
+    assert stats["rounds_completed"] == 0
+
+
 def test_circuits_use_the_direction_of_the_edited_layer():
     """The direction for layer 0 is at hidden state index 1."""
     model = make_tiny_model(n_kv_heads=4)

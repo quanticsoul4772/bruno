@@ -1256,7 +1256,7 @@ def run_abliteration(ctx, model: str, instance_id: Optional[str]):
         cmd = (
             f"export HF_HOME=/workspace/.cache/huggingface && "
             f"cd /workspace && "
-            f"bruno {model} --auto-select --auto-select-path {output_path}"
+            f"bruno {model} --auto-select true --auto-select-path {output_path}"
         )
         # Stream the output
         conn.run(cmd, hide=False, warn=True)
@@ -1416,7 +1416,7 @@ def show_progress(ctx, instance_id: Optional[str]):
 
         # Process status
         console.print("\n[bold]Process Status[/]")
-        proc = run_ssh_command(conn, "ps aux | grep '[h]eretic' | head -1")
+        proc = run_ssh_command(conn, "ps aux | grep '[b]runo' | head -1")
         if proc.strip():
             console.print("  [green]● Running[/]")
             # Extract model name if possible
@@ -2036,11 +2036,11 @@ def connect_ssh(ctx, instance_id: Optional[str]):
 
 
 @cli.command("visualize")
-@click.argument("study_name", required=False, default="heretic_study")
+@click.argument("study_name", required=False, default="bruno_study")
 @click.option(
     "--storage",
     "-s",
-    default="sqlite:///heretic_study.db",
+    default="sqlite:///bruno_study.db",
     help="Optuna storage URL",
 )
 @click.option(
@@ -2124,7 +2124,7 @@ def visualize_study(
             return
 
         host, port = ssh_info
-        local_db = Path("heretic_study.db")
+        local_db = Path("bruno_study_remote.db")
 
         # Download the database file
         scp_cmd = [
@@ -2133,7 +2133,7 @@ def visualize_study(
             "StrictHostKeyChecking=no",
             "-P",
             str(port),
-            f"root@{host}:/workspace/heretic_study.db",
+            f"root@{host}:/workspace/bruno_study.db",
             str(local_db),
         ]
         result = subprocess.run(scp_cmd, capture_output=True)

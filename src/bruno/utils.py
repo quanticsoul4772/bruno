@@ -364,10 +364,10 @@ def load_prompts(specification: DatasetSpecification) -> list[str]:
             # Check for authentication or not found
             if e.response.status_code == 401:
                 print(f"[red]Authentication Required: {specification.dataset}[/]")
-                print("[yellow]Run: huggingface-cli login[/]")
+                print("[yellow]Run: hf auth login[/]")
                 raise DatasetError(
                     f"Dataset '{specification.dataset}' requires authentication. "
-                    f"Run 'huggingface-cli login' first."
+                    f"Run 'hf auth login' first."
                 ) from e
             elif e.response.status_code == 404:
                 print(f"[red]Dataset Not Found: {specification.dataset}[/]")

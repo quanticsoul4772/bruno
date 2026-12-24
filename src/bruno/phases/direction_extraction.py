@@ -33,10 +33,10 @@ class DirectionExtractionResult:
     """Result from the direction extraction phase.
 
     Attributes:
-        refusal_directions: Primary refusal directions (n_layers, hidden_dim)
+        refusal_directions: Primary refusal directions (n_layers + 1, hidden_dim)
         use_multi_direction: Whether multi-direction ablation should be used
         refusal_directions_multi: Optional multi-component directions
-            (n_layers, n_components, hidden_dim)
+            (n_layers + 1, n_components, hidden_dim)
         direction_weights: Weights for each direction component
         helpfulness_direction: Optional direction to protect, used by
             build_protected_basis()

@@ -61,7 +61,7 @@ class Settings(BaseSettings):
 
     hf_upload: str | None = Field(
         default=None,
-        description="HuggingFace repo ID to upload the model to (e.g., 'username/model-bruno'). Requires HF_TOKEN env var or huggingface-cli login.",
+        description="HuggingFace repo ID to upload the model to (e.g., 'username/model-bruno'). Requires HF_TOKEN env var or hf auth login.",
     )
 
     hf_private: bool = Field(
@@ -102,7 +102,7 @@ class Settings(BaseSettings):
 
     gguf_imatrix_dataset: str = Field(
         default="wikitext",
-        description="Dataset for imatrix calibration. Options: 'wikitext', 'c4', or path to text file.",
+        description="Dataset for imatrix calibration. Options: 'wikitext' or path to text file.",
     )
 
     dtypes: list[str] = Field(
@@ -785,6 +785,12 @@ class Settings(BaseSettings):
         if v <= 0:
             raise ValueError("n_trials must be greater than 0")
         return v
+
+    @field_validator("storage")
+    @classmethod
+    def validate_storage(cls, v: str | None) -> str | None:
+        """Turn an empty storage into None, which saves no trials."""
+        return v or None
 
     @field_validator("batch_size")
     @classmethod
