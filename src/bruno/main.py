@@ -53,7 +53,7 @@ from accelerate.utils import (
     is_sdaa_available,
     is_xpu_available,
 )
-from huggingface_hub import ModelCard, ModelCardData
+from huggingface_hub import ModelCard, ModelCardData, get_token
 from huggingface_hub.errors import HfHubHTTPError
 from optuna import Trial
 from optuna.exceptions import ExperimentalWarning
@@ -1609,7 +1609,9 @@ def run():
         if settings.hf_upload:
             # Get validation report and active features for rich model card
             validation_report = (
-                validator.get_report() if validator.post_abliteration else None
+                validator.get_report()
+                if validator is not None and validator.post_abliteration
+                else None
             )
             features_active = feature_tracker.get_summary()["active"]
 
@@ -1643,8 +1645,6 @@ def run():
                         model_name=Path(save_directory).name,
                         gguf_files=gguf_files,
                     )
-                    from huggingface_hub import get_token
-
                     upload_gguf_files(
                         gguf_files=gguf_files,
                         base_repo_id=settings.hf_upload,
@@ -1825,7 +1825,7 @@ def run():
                             # Get validation report and features for rich card
                             validation_report = (
                                 validator.get_report()
-                                if validator.post_abliteration
+                                if validator is not None and validator.post_abliteration
                                 else None
                             )
                             features_active = feature_tracker.get_summary()["active"]
