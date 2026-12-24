@@ -50,7 +50,7 @@ Bruno extracts behavioral direction vectors from model activations and removes t
 pip install bruno-ai
 
 # From source
-git clone https://github.com/p-e-w/bruno
+git clone https://github.com/quanticsoul4772/bruno
 cd bruno
 uv sync --all-extras --dev
 
@@ -65,7 +65,7 @@ docker run --gpus all -it quanticsoul4772/bruno bruno --help
 bruno Qwen/Qwen2.5-7B-Instruct
 
 # Automated with upload
-bruno Qwen/Qwen2.5-7B-Instruct --auto-select --hf-upload username/model-bruno
+bruno Qwen/Qwen2.5-7B-Instruct --auto-select true --hf-upload username/model-bruno
 
 # Cloud GPU
 bruno-vast create A100_80GB 1
@@ -82,9 +82,9 @@ Priority: CLI arguments > environment variables (`BRUNO_` prefix) > `config.toml
 ```bash
 bruno <model> \
   --n-trials 200 \
-  --auto-select \
+  --auto-select true \
   --storage sqlite:///study.db \
-  --compile
+  --compile true
 ```
 
 See [configs/](configs/) for example configuration files. Use `bruno show-config` to verify effective settings.
@@ -132,8 +132,8 @@ uv build
 
 - [Refusal in Language Models Is Mediated by a Single Direction](https://arxiv.org/abs/2406.11717)
 - [Abliterated Models Collection](https://huggingface.co/collections/p-e-w/the-bestiary)
-- [Original Project](https://github.com/p-e-w/bruno) by Philipp Emanuel Weidmann
-- [This Fork](https://github.com/quanticsoul4772/abliteration-workflow)
+- [Original Project: Heretic](https://github.com/p-e-w/heretic) by Philipp Emanuel Weidmann
+- [This Fork](https://github.com/quanticsoul4772/bruno)
 
 ## License
 

@@ -15,7 +15,7 @@ uv run bruno-vast terminate
 
 ```bash
 # 7B
-bruno Qwen/Qwen2.5-7B-Instruct --auto-select --n-trials 50 --compile
+bruno Qwen/Qwen2.5-7B-Instruct --auto-select true --n-trials 50 --compile true
 
 # 32B
 bruno Qwen/Qwen2.5-Coder-32B-Instruct \

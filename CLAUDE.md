@@ -73,6 +73,7 @@ Git: always push to `fork`:
 ```bash
 git push fork master
 ```
+`quanticsoul4772/abliteration-workflow` is the old name of `quanticsoul4772/bruno`. GitHub redirects it, so both names reach the same repository.
 
 ---
 
@@ -83,8 +84,9 @@ Neural behavior modification for language models using contrastive activation an
 ## Dependencies
 
 - PyTorch >= 2.8.0 (CUDA 12.8, backward compatible with 12.1+). Patches known RCE and DoS vulnerabilities in earlier versions.
-- Python 3.10-3.12 (not 3.13 - torch wheel availability)
-- transformers >= 4.48.2 (Moonlight requires 4.48.2 exactly)
+- Python 3.10-3.12 (`requires-python` excludes 3.13)
+- transformers >= 5.15.0 (`pyproject.toml`). Moonlight was run with 4.48.2, which this pin excludes, so it needs a separate environment.
+- requests: imported directly by `model.py` and `utils.py`
 
 ```bash
 uv sync --all-extras --dev
@@ -107,9 +109,35 @@ uv build                            # Build wheel
 
 Modular pipeline in `src/bruno/phases/`:
 1. **Dataset Loading** (`phases.dataset_loading`) - Load good/bad prompts, returns `DatasetBundle`
-2. **Direction Extraction** (`phases.direction_extraction`) - Extract refusal/sacred directions, apply orthogonalization
+2. **Direction Extraction** (`phases.direction_extraction`) - Extract refusal, helpfulness and sacred directions, remove the protected span from every direction set
 3. **Optimization** (`phases.optimization`) - Optuna study with TPE sampler, warm-start, Pareto selection
 4. **Model Saving** (`phases.model_saving`) - Local save and HuggingFace upload
+5. **GGUF Conversion** (`phases.gguf_conversion`) - Optional, via llama.cpp (`enable_gguf_conversion`)
+
+### Ablation Path Selection
+
+For dense models, `restore_and_abliterate_trial()` in `main.py` runs the first path that applies:
+
+1. Circuit ablation (`use_circuit_ablation`), which runs in addition to one path below
+2. Concept cones, if extraction succeeded
+3. CAA, if a compliance direction was extracted
+4. Iterative, if `iterative_rounds > 1` (default 2); directions are re-extracted every round
+5. Supervised or ensemble probe directions
+6. Multi-direction PCA
+7. Single mean-difference direction
+
+With default settings, 5-7 are not reached. Only path 7 uses the `direction_scope` and `direction_index` values that Optuna samples.
+
+MoE models use two-stage or targeted expert ablation instead.
+
+### Protected Directions
+
+`build_protected_basis()` combines the helpfulness and sacred directions into one orthonormal basis per layer. `protect_directions()` removes that basis from every direction set before the trials start. It is also stored as `model.protected_basis`, because some steps need it per layer: iterative ablation (new directions every round), global direction scope, MPOA rescaling and circuit ablation. A new ablation path or direction set must be protected the same way; `tests/unit/test_protected_directions.py` checks each path.
+
+- A direction that lies inside the protected span becomes zero, and that layer is not edited.
+- MPOA rescaling and per-head circuit edits change the protected span, so `restore_protected()` puts the original values back.
+- A layer with a non-finite protected direction (activation overflow) is not edited.
+- Direction tensors have `n_layers + 1` entries. Index 0 is the embeddings, so layer `i` uses index `i + 1`.
 
 ### Key Components
 
@@ -125,24 +153,24 @@ Modular pipeline in `src/bruno/phases/`:
 - Layer-wise weight caching: selective caching of abliterable components only
 
 **`Evaluator` (`src/bruno/evaluator.py`)**
-- KL divergence from first-token distributions
+- KL divergence over the first `kl_divergence_tokens` generated tokens (default 5)
 - Refusal counting with pre-compiled regex
-- Returns `(kl_divergence, refusals)` tuple
+- `get_score()` returns `((scaled_kl, refusal_ratio), kl_divergence, refusals)`
 - Early stopping (30 tokens for refusal detection), parallel evaluation
 
 **`Settings` (`src/bruno/config.py`)**
 - Pydantic-based: CLI args > env vars (`BRUNO_` prefix) > config.toml > defaults
-- 50+ settings for phases 1-7, sacred directions, validation
+- 100+ settings for phases 1-7, sacred directions, validation
 
 **`transfer.py` (`src/bruno/transfer.py`)**
-- Model family profiles (llama, qwen, mistral, gemma, phi) for warm-start
+- Model family profiles (llama, qwen, mistral, gemma, phi, moonlight) for warm-start
 
 ### Key Directories
 
 - `src/bruno/` - Core logic
-- `src/bruno/phases/` - Pipeline phases (dataset_loading, direction_extraction, optimization, model_saving)
+- `src/bruno/phases/` - Pipeline phases (dataset_loading, direction_extraction, optimization, model_saving, gguf_conversion)
 - `src/bruno/constants.py` - Centralized thresholds and magic numbers
-- `src/bruno/exceptions.py` - 22+ custom exception types
+- `src/bruno/exceptions.py` - Custom exception types
 - `src/bruno/vast.py` - Vast.ai cloud CLI
 - `experiments/` - Custom behavioral direction experiments
 - `models/` - Local modified models (gitignored)
@@ -157,7 +185,7 @@ Key settings: `model`, `n_trials` (200), `batch_size` (0=auto), `dtypes`, `compi
 
 Phase features (all enabled by default except `use_circuit_ablation`): neural refusal detection, ensemble probes, activation calibration, concept cones, CAA, MPOA, warm-start, validation.
 
-Sacred direction preservation (disabled by default): `use_sacred_directions`, `n_sacred_directions`, `sacred_prompts`.
+Sacred direction preservation (enabled by default): `use_sacred_directions`, `n_sacred_directions` (5), `sacred_prompts`. Helpfulness protection (enabled by default): `orthogonalize_directions`.
 
 See [configs/](configs/) for examples. Use `bruno show-config` to verify.
 
@@ -189,7 +217,7 @@ See [configs/](configs/) for examples. Use `bruno show-config` to verify.
 
 ---
 
-## Chat Interface (`chat_app.py`)
+## Chat Interface (`examples/chat_app.py`)
 
 - `ModelManager` class: model loading, caching, streaming generation
 - Auto-discovers models in `models/` with validation (config.json, weights, tokenizer)
@@ -206,7 +234,7 @@ See [configs/](configs/) for examples. Use `bruno show-config` to verify.
 User has RTX 4070 with 8GB VRAM. 7B models need 4-bit quantization. Cannot load two 7B models simultaneously.
 
 ### PyTorch CUDA with uv
-`uv run` may revert to CPU-only torch via lockfile. Fix: use system Python directly, or `uv pip install --reinstall torch==2.5.1+cu121 --index-url https://download.pytorch.org/whl/cu121`.
+`uv run` may revert to CPU-only torch via lockfile. `pyproject.toml` takes torch from the cu128 index. Fix: use system Python directly, or `uv pip install --reinstall "torch>=2.8.0" --index-url https://download.pytorch.org/whl/cu128`.
 
 ### Tokenizer Issues
 Bruno saves `extra_special_tokens` as list instead of dict. Fix:
@@ -247,7 +275,7 @@ GQA models (Llama 3.x, Qwen2.5, Moonlight) are not compatible. Use `--use-circui
 CAA extraction, supervised probing, concept cones, and warm-start may fail for certain models. Bruno handles each gracefully: prints a warning, continues without the feature. Manual override flags: `--use-caa false`, `--ensemble-probe-pca false`, `--use-concept-cones false`, `--model-family qwen`.
 
 ### Moonlight MoE Memory
-Moonlight-16B is 63GB in BF16 despite "16B" name (MoE with 3B active). Needs ~88GB total. Requires H200 141GB. Also requires `tiktoken` and `transformers==4.48.2`.
+Moonlight-16B is 63GB in BF16 despite "16B" name (MoE with 3B active). Needs ~88GB total. Requires H200 141GB. Also requires `tiktoken` and `transformers==4.48.2`, which conflicts with the current `transformers>=5.15.0` pin.
 
 See [docs/INFERENCE_DEPLOYMENT.md](docs/INFERENCE_DEPLOYMENT.md) for HuggingFace endpoint deployment.
 
@@ -275,7 +303,10 @@ Stopping a Vast.ai instance kills running processes. Check `bruno-vast progress`
 Config files must be in `src/<package>/` directory. Verify: `unzip -l dist/*.whl | grep toml`.
 
 ### pip install --force-reinstall
-Breaks environment. Use `--upgrade` instead. If broken: `pip install transformers>=4.55.2`.
+Breaks environment. Use `--upgrade` instead. If broken: `pip install "transformers>=5.15.0"`.
+
+### Logger Keyword Arguments
+`get_logger()` returns a standard `logging.Logger` unless structured logging is on. Extra keyword arguments such as `logger.warning("msg", layers=3)` raise `TypeError` when that level is enabled. Use `logger.warning("msg: layers=%d", 3)`. Existing calls in `model.py` still use the keyword form.
 
 ### Multi-Agent Swarm (Separated)
 The swarm CLI (`bruno-swarm`) has been moved to its own repository: `bruno-swarm`. See that project for CrewAI agent orchestration, Modelfiles, and swarm examples. Models are hosted at `rawcell/bruno-swarm-models` on HuggingFace.
