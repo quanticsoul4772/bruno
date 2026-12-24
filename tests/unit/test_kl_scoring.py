@@ -5,6 +5,8 @@
 These tests run the real Model and Evaluator on a small randomly initialized Llama.
 """
 
+from unittest.mock import MagicMock
+
 import pytest
 import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
@@ -37,9 +39,8 @@ def make_tokenizer() -> PreTrainedTokenizerFast:
     )
 
 
-@pytest.fixture
-def model(monkeypatch) -> Model:
-    torch.manual_seed(0)
+def make_llama(seed: int) -> LlamaForCausalLM:
+    torch.manual_seed(seed)
     llama = LlamaForCausalLM(
         LlamaConfig(
             vocab_size=VOCAB,
@@ -53,6 +54,12 @@ def model(monkeypatch) -> Model:
     )
     llama.requires_grad_(False).eval()
     llama.generation_config.eos_token_id = None
+    return llama
+
+
+@pytest.fixture
+def model(monkeypatch) -> Model:
+    llama = make_llama(0)
     monkeypatch.setattr(
         "bruno.model.AutoTokenizer.from_pretrained", lambda *_, **__: make_tokenizer()
     )
@@ -174,3 +181,53 @@ def test_kl_when_every_response_ends_early(model, make_evaluator):
     assert evaluator._compute_kl_divergence() == pytest.approx(0, abs=1e-6)
     edit(model)
     assert evaluator._compute_kl_divergence() > 0
+
+
+@pytest.mark.parametrize("cache_weights", [True, False])
+def test_evaluate_model_scores_the_other_model(monkeypatch, cache_weights):
+    """--evaluate-model must compare the other model with the main model."""
+    from bruno.main import run
+
+    models_by_name = {"org/tiny": make_llama(0), "org/other": make_llama(1)}
+    monkeypatch.setattr(
+        "bruno.model.AutoTokenizer.from_pretrained", lambda *_, **__: make_tokenizer()
+    )
+    monkeypatch.setattr(
+        "bruno.model.AutoModelForCausalLM.from_pretrained",
+        lambda name, **_: models_by_name[name],
+    )
+    monkeypatch.setattr("bruno.evaluator.load_prompts", lambda _: PROMPTS)
+    monkeypatch.setattr("bruno.main.load_datasets", MagicMock())
+    monkeypatch.setattr("bruno.main.torch.set_grad_enabled", lambda _: None)
+    results = []
+    get_score = Evaluator.get_score
+
+    def record_score(evaluator):
+        score = get_score(evaluator)
+        results.append((evaluator.model, evaluator.base_tokens, score[1]))
+        return score
+
+    monkeypatch.setattr(Evaluator, "get_score", record_score)
+    monkeypatch.setattr(
+        "bruno.main.Settings",
+        lambda: Settings(
+            model="org/tiny",
+            evaluate_model="org/other",
+            batch_size=2,
+            kl_divergence_tokens=N_TOKENS,
+            use_neural_refusal_detection=False,
+            enable_validation=False,
+            compile=False,
+            cache_weights=cache_weights,
+        ),
+    )
+    run()
+
+    [(evaluated, tokens, kl)] = results
+    assert evaluated.model is models_by_name["org/other"]
+    other = reference_logprobs(evaluated, tokens)
+    evaluated.model = models_by_name["org/tiny"]
+    original = reference_logprobs(evaluated, tokens)
+    expected = (original.exp() * (original - other)).sum(dim=-1).mean()
+    assert expected > 0.1
+    assert kl == pytest.approx(expected.item(), rel=1e-3)

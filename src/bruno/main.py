@@ -388,8 +388,7 @@ def run():
     if settings.evaluate_model is not None:
         print()
         print(f"Loading model [bold]{settings.evaluate_model}[/]...")
-        settings.model = settings.evaluate_model
-        model.reload_model()
+        model.switch_model(settings.evaluate_model)
         print("* Evaluating...")
         evaluator.get_score()
         return

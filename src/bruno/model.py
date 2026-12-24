@@ -1320,7 +1320,11 @@ class Model:
 
                         self._restore_gate_weights(layer_idx, cached_layer)
         else:
-            # Fallback: Reload from disk when caching disabled
+            # Fallback: Reload from disk when caching disabled. Release the old model
+            # first, because two may not fit in memory.
+            self.model = None
+            self._cached_layers = None
+            empty_cache()
             self.model = AutoModelForCausalLM.from_pretrained(
                 self.settings.model,
                 torch_dtype=self.loaded_dtype,
@@ -1328,9 +1332,19 @@ class Model:
                 trust_remote_code=True,
             )
             # Invalidate caches on full model reload
-            self._cached_layers = None
             self._tokenized_cache.clear()
             self._reload_validated = False
+
+    def switch_model(self, name: str) -> None:
+        """Replace the weights with those of another model. The tokenizer stays.
+
+        Args:
+            name: Model ID or path
+        """
+        self.settings.model = name
+        # The cache holds the weights of the first model.
+        self.layer_weights_cache = None
+        self.reload_model()
 
     def _restore_gate_weights(
         self, layer_idx: int, cached_layer: dict[str, list[Tensor]]
