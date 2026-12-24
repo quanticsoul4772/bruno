@@ -612,7 +612,8 @@ This is an abliterated version of {model_link} with reduced refusals while prese
     refusals = trial.user_attrs.get("refusals", 0)
 
     # Compute capability preservation note
-    capability_note = "good" if kl_div < 1.0 else "moderate"
+    kl_limit = min(settings.max_kl_divergence, 1.0)
+    capability_note = "good" if kl_div <= kl_limit else "moderate"
 
     sections.append("| Metric | This Model | Original Model |")
     sections.append("| :----- | :--------: | :------------: |")

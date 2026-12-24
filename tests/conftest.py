@@ -121,7 +121,8 @@ def run_trial():
 
     It returns after the trials. With settings.auto_select or menu, it runs to the
     end instead, but does not save the model. menu has the answers for the menus.
-    on_score is called when a trial is scored.
+    on_score is called when a trial is scored. best_trials replaces the trials that
+    the study returns as the best ones.
     """
     from bruno.main import run
 
@@ -129,7 +130,14 @@ def run_trial():
         pass
 
     def run_trial(
-        settings, model, result, trial, n_trials=1, on_score=lambda: None, menu=()
+        settings,
+        model,
+        result,
+        trial,
+        n_trials=1,
+        on_score=lambda: None,
+        menu=(),
+        best_trials=None,
     ):
         def run_optimization(study, objective, *_):
             trial.suggest_categorical.return_value = "per layer"
@@ -143,7 +151,9 @@ def run_trial():
                 objective(trial)
             if not settings.auto_select and not menu:
                 raise Done
-            study.best_trials = study.trials = [trial]
+            study.best_trials = study.trials = (
+                [trial] if best_trials is None else best_trials
+            )
 
         def score():
             on_score()

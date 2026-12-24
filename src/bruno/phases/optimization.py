@@ -55,6 +55,8 @@ def create_study(settings: Settings) -> Study:
             "The existing study is not changed."
         )
     study.set_user_attr("scoring_version", SCORING_VERSION)
+    # The monitor app reads the limit from here.
+    study.set_user_attr("max_kl_divergence", settings.max_kl_divergence)
     return study
 
 

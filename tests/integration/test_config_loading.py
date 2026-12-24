@@ -45,6 +45,7 @@ def mock_settings_full():
         model = "test-model"
         n_trials = 200
         study_name = "test_study"
+        max_kl_divergence = 0.3
         storage = "sqlite:///test.db"
         batch_size = 0
         max_batch_size = 128
@@ -251,7 +252,9 @@ class TestShowConfigCommand:
         monkeypatch.chdir(tmp_path)
         monkeypatch.setattr("sys.argv", ["bruno", "show-config", *args])
         cli(standalone_mode=False)
-        assert f"model: {model}" in capsys.readouterr().out
+        output = capsys.readouterr().out
+        assert f"model: {model}" in output
+        assert "max_kl_divergence: 0.3" in output
 
 
 class TestLogEffectiveSettings:
@@ -298,6 +301,7 @@ class TestLogEffectiveSettings:
             model = "test-model"
             n_trials = 100
             study_name = "test"
+            max_kl_divergence = 0.3
             use_mpoa = False
             use_concept_cones = False
             use_caa = False

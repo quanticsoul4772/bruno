@@ -27,6 +27,13 @@ def test_study_can_be_resumed(settings):
     assert len(create_study(settings).trials) == 1
 
 
+@pytest.mark.parametrize("limit", [0.5, float("inf")])
+def test_study_has_the_kl_limit_of_the_last_run(settings, limit):
+    assert create_study(settings).user_attrs["max_kl_divergence"] == 0.3
+    settings.max_kl_divergence = limit
+    assert create_study(settings).user_attrs["max_kl_divergence"] == limit
+
+
 @pytest.mark.parametrize("version", [None, SCORING_VERSION - 1])
 def test_study_with_other_scoring_is_refused_and_kept(settings, version):
     old = optuna.create_study(

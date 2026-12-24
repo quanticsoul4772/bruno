@@ -95,6 +95,18 @@ def get_trial_refusal_count(
     return total_prompts
 
 
+def rank_trial(trial: "optuna.trial.FrozenTrial", kl_limit: float) -> tuple:
+    """Rank a trial like bruno does, so that the lowest rank is the best trial.
+
+    Within the KL limit, the fewest refusals are best. Above it, the lowest KL is.
+    """
+    refusals = get_trial_refusal_count(trial)
+    kl_divergence = trial.user_attrs.get("kl_divergence", trial.values[0])
+    if kl_divergence > kl_limit:
+        return True, kl_divergence, refusals
+    return False, refusals, kl_divergence
+
+
 # Custom CSS for professional styling
 CUSTOM_CSS = """
 /* Overall theme */
@@ -597,13 +609,17 @@ class StudyMonitor:
 
         if completed:
             try:
-                # For multi-objective, find best by refusals (more interpretable)
+                # For multi-objective, find the trial that bruno picks
                 if is_multi_objective:
                     # Get Pareto front trials
                     best_trials = study.best_trials
                     if best_trials:
-                        # Pick one with lowest refusals
-                        best_trial = min(best_trials, key=get_trial_refusal_count)
+                        kl_limit = study.user_attrs.get(
+                            "max_kl_divergence", float("inf")
+                        )
+                        best_trial = min(
+                            best_trials, key=lambda t: rank_trial(t, kl_limit)
+                        )
                         best_kl = f"{best_trial.values[0]:.3f}"
 
                         # Get refusals from user_attrs (raw count) or estimate from ratio
