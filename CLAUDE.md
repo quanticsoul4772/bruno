@@ -4,53 +4,6 @@ Guidance for Claude Code when working with this repository.
 
 ---
 
-## Behavior Rules
-
-### Rule 1: No destructive commands without confirmation
-Destructive commands: `pkill`, `kill`, `rm -rf`, `git reset --hard`, `DROP TABLE`, stopping instances.
-Before running any: state what it does, state it is irreversible, ask "Should I proceed?", wait for explicit "yes".
-
-### Rule 2: Ambiguous requests -- ask first
-"Complete the training" / "Finish the job" / "End the process" could mean STOP or LET IT FINISH. Always clarify.
-
-### Rule 3: Trust user observations over system data
-When user says "I see X" and your data says "Y", investigate the discrepancy. Never say "it's fine".
-
-### Rule 4: Repeated concerns = stop and investigate
-If user raises the same concern twice, stop, do not repeat "it's fine", investigate from their perspective.
-
-### Rule 5: Check disk space before cloud instances
-- 32B models: minimum 200GB disk
-- 70B models: minimum 300GB disk
-- Formula: `(model_size * 2) + 20GB`
-
-### Rule 6: Never create/stop/terminate instances without permission
-
-### Rule 7: When user says STOP, stop immediately
-
----
-
-## Pre-Action Checklist
-
-```
-1. What does the user ACTUALLY want?
-2. What do I ALREADY have? (conversation, local files, downloaded models)
-3. Do existing tools handle this? (bruno-vast CLI)
-4. Can local hardware do this? (RTX 4070, 8GB VRAM - use 4-bit quantization)
-5. Is cloud NECESSARY? (Default answer: NO)
-6. What's the SIMPLEST approach?
-```
-
-| Trigger | Wrong | Right |
-|---------|-------|-------|
-| "Test model" | Start Vast.ai | Check if results exist locally |
-| "Need GPU" | Rent cloud GPU | Check local 4070 first |
-| "Error occurred" | Try workaround | Fix the actual error |
-| "Compare models" | Load both at once | Sequential with memory clearing |
-| User instruction | Treat as suggestion | Treat as hard constraint |
-
----
-
 ## Working Commands
 
 Use the Python CLI, not PowerShell scripts:
@@ -69,10 +22,8 @@ vastai search offers "gpu_name=H200 disk_space>=200 rentable=true" --order dph_t
 vastai create instance <OFFER_ID> --disk 200 --image pytorch/pytorch:2.4.0-cuda12.4-cudnn9-devel
 ```
 
-Git: always push to `fork`:
-```bash
-git push fork master
-```
+Git: the repository is `quanticsoul4772/bruno`. Remote names differ between clones, so check `git remote -v` first.
+
 `quanticsoul4772/abliteration-workflow` is the old name of `quanticsoul4772/bruno`. GitHub redirects it, so both names reach the same repository.
 
 ---
@@ -85,7 +36,7 @@ Neural behavior modification for language models using contrastive activation an
 
 - PyTorch >= 2.8.0 (CUDA 12.8, backward compatible with 12.1+). Patches known RCE and DoS vulnerabilities in earlier versions.
 - Python 3.10-3.12 (`requires-python` excludes 3.13)
-- transformers >= 5.15.0 (`pyproject.toml`). Moonlight was run with 4.48.2, which this pin excludes, so it needs a separate environment.
+- transformers >= 5.15.0 (`pyproject.toml`). Moonlight was run with 4.51.0, which this pin excludes, so it needs a separate environment.
 - requests: imported directly by `model.py` and `utils.py`
 
 ```bash
@@ -195,12 +146,12 @@ See [configs/](configs/) for examples. Use `bruno show-config` to verify.
 | Flag | Notes |
 |------|-------|
 | `--auto-select` | Requires boolean value: `--auto-select true` |
-| `--compile` | torch.compile() for inference speedup |
+| `--compile` | Requires boolean value: `--compile true`. torch.compile() for inference speedup |
 | `--storage` | Optuna storage URL for resume |
 | `--study-name` | Optuna study name |
 | `--refusal-check-tokens` | Tokens for refusal detection (default: 30) |
 | `--cache-weights` | In-memory weight caching (default: true) |
-| `--unhelpfulness-prompts.config` | C4 dataset config (required: `"en"`). CLI overrides TOML |
+| `--unhelpfulness-prompts.config` | C4 dataset config (default: `en`). Passing it requires all four fields, see Gotchas |
 | `--orthogonalize-directions` | Helpfulness direction orthogonalization (default: true) |
 
 ---
@@ -231,20 +182,23 @@ See [configs/](configs/) for examples. Use `bruno show-config` to verify.
 
 ## Gotchas
 
+### Cloud Disk Space
+32B models need at least 200GB of disk, 70B models at least 300GB. Formula: `(model_size * 2) + 20GB`.
+
 ### Local Hardware
-User has RTX 4070 with 8GB VRAM. 7B models need 4-bit quantization. Cannot load two 7B models simultaneously.
+User has RTX 4070 with 8GB VRAM. Editing has no 4-bit mode, and a 7B model needs a 24GB card. `bruno chat --4bit` loads a 7B model in 4-bit. Cannot load two 7B models simultaneously.
 
 ### PyTorch CUDA with uv
 `uv run` may revert to CPU-only torch via lockfile. `pyproject.toml` takes torch from the cu128 index. Fix: use system Python directly, or `uv pip install --reinstall "torch>=2.8.0" --index-url https://download.pytorch.org/whl/cu128`.
 
 ### Tokenizer Issues
-Bruno saves `extra_special_tokens` as list instead of dict. Fix:
+Transformers 5 saves `extra_special_tokens` as a list and can load it. Transformers 4 needs a dict. If version 4 has to load the model:
 ```python
 import json; p='models/MODEL/tokenizer_config.json'; c=json.load(open(p,encoding='utf-8')); c['extra_special_tokens']={}; json.dump(c,open(p,'w',encoding='utf-8'),indent=2)
 ```
 
 ### Dataset Loading
-Bruno uses `load_dataset()`, not `load_from_disk()`. `DatasetSpecification` supports: `dataset`, `split`, `column` -- no `data_files`.
+Bruno loads Hub datasets with `load_dataset()` and local folders with `load_from_disk()`. `DatasetSpecification` supports: `dataset`, `config`, `split`, `column` -- no `data_files`. Local folders take a plain split name such as `train`, not a slice such as `train[:200]`.
 
 ### Gated Models
 Llama models are gated (require `HF_TOKEN`). Qwen models are not.
@@ -276,7 +230,7 @@ GQA models (Llama 3.x, Qwen2.5, Moonlight) are not compatible. Use `--use-circui
 CAA extraction, supervised probing, concept cones, and warm-start may fail for certain models. Bruno handles each gracefully: prints a warning, continues without the feature. Manual override flags: `--use-caa false`, `--ensemble-probe-pca false`, `--use-concept-cones false`, `--model-family qwen`.
 
 ### Moonlight MoE Memory
-Moonlight-16B is 63GB in BF16 despite "16B" name (MoE with 3B active). Needs ~88GB total. Requires H200 141GB. Also requires `tiktoken` and `transformers==4.48.2`, which conflicts with the current `transformers>=5.15.0` pin.
+Moonlight-16B is 63GB in BF16 despite "16B" name (MoE with 3B active). Needs ~88GB total. Requires H200 141GB. Also requires `tiktoken` and `transformers==4.51.0`, which conflicts with the current `transformers>=5.15.0` pin.
 
 See [docs/INFERENCE_DEPLOYMENT.md](docs/INFERENCE_DEPLOYMENT.md) for HuggingFace endpoint deployment.
 
@@ -292,13 +246,13 @@ bruno --model MODEL \
 C4 streams automatically since v1.1.0 (no disk overhead).
 
 ### Pydantic Settings Priority
-CLI default values (including `None`) override TOML config. Either pass ALL settings via CLI, or ensure no CLI defaults conflict with TOML.
+Only options given on the command line override TOML config. Default values do not.
 
 ### unhelpfulness_prompts CLI Fields
 Passing ANY `--unhelpfulness-prompts.*` field via CLI requires ALL four fields (`dataset`, `config`, `split`, `column`).
 
 ### Instance Stop vs Process Kill
-Stopping a Vast.ai instance kills running processes. Check `bruno-vast progress` for "Models Saved" before stopping.
+Stopping a Vast.ai instance kills running processes. `bruno-vast watch` shows whether bruno is running and which models are saved.
 
 ### Package Data in Wheel
 Config files must be in `src/<package>/` directory. Verify: `unzip -l dist/*.whl | grep toml`.

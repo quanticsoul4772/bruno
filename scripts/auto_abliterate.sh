@@ -52,6 +52,23 @@ if ! uv run bruno-vast create $GPU_TIER $NUM_GPUS --disk $DISK_SIZE; then
 fi
 
 echo "✓ Instance created"
+
+# Runs whenever the script ends, because the instance costs money
+KEEP_RUNNING=false
+finish() {
+    echo ""
+    if [ "$KEEP_RUNNING" = true ]; then
+        echo "The instance is still running and costs money. Pause it with:"
+        echo "  uv run bruno-vast stop"
+    else
+        echo "Pausing the instance..."
+        uv run bruno-vast stop || echo "⚠ Failed to pause the instance"
+        echo "A paused instance still costs money for its disk."
+        echo "Check that it is paused, or delete it, at:"
+        echo "https://cloud.vast.ai/instances/"
+    fi
+}
+trap finish EXIT
 echo ""
 
 # Step 2: Wait for instance to be ready
@@ -85,9 +102,7 @@ echo "━━━━━━━━━━━━━━━━━━━━━━━━�
 echo "Step 3/5: Installing bruno on instance..."
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
-uv run bruno-vast setup
-
-if [ $? -ne 0 ]; then
+if ! uv run bruno-vast setup; then
     echo "ERROR: Failed to setup bruno"
     exit 1
 fi
@@ -118,14 +133,17 @@ cd /workspace && \
 nohup bruno \
   --model $MODEL \
   --cache-weights true \
-  --compile \
+  --compile true \
   --n-trials $TRIALS \
   --storage sqlite:////workspace/bruno_study.db \
   --study-name auto-abliteration \
   --auto-select true \
-  --auto-select-path /workspace/models \
+  --auto-select-path /workspace/models/$(basename "$MODEL")-bruno \
   --hf-upload $OUTPUT_REPO \
+  --unhelpfulness-prompts.dataset allenai/c4 \
   --unhelpfulness-prompts.config en \
+  --unhelpfulness-prompts.split 'train[:200]' \
+  --unhelpfulness-prompts.column text \
   > /workspace/bruno.log 2>&1 &
 echo \"Started PID: \$!\" && \
 sleep 2 && \
@@ -142,34 +160,38 @@ echo "━━━━━━━━━━━━━━━━━━━━━━━━�
 echo ""
 
 # Monitor loop
+# bruno may be working, saving or uploading until a check says that it has ended
+KEEP_RUNNING=true
 START_TIME=$(date +%s)
 CHECK_INTERVAL=300  # 5 minutes
 
 while true; do
-    # Check timeout first
+    # Get elapsed time
     CURRENT_TIME=$(date +%s)
     ELAPSED=$((CURRENT_TIME - START_TIME))
     ELAPSED_MIN=$((ELAPSED / 60))
 
-    if [ $ELAPSED -ge $MAX_RUNTIME ]; then
-        echo ""
-        echo "⚠ WARNING: Maximum runtime reached (${MAX_RUNTIME}s / $((MAX_RUNTIME/3600))h)"
-        echo "  Training may still be running. Check manually: uv run bruno-vast watch"
-        break
-    fi
-
     # Check if bruno process is still running (robust pattern matching)
     # Use pgrep for more reliable process detection
-    PROCESS_CHECK=$(uv run bruno-vast exec "pgrep -f 'bruno.*--model' >/dev/null 2>&1 && echo 'RUNNING' || echo 'NOTRUNNING'" 2>/dev/null || echo 'NOTRUNNING')
+    PROCESS_CHECK=$(uv run bruno-vast exec "pgrep -f '[b]runo.*--model' >/dev/null 2>&1 && echo 'RUNNING' || echo 'NOTRUNNING'" 2>/dev/null || true)
 
     if echo "$PROCESS_CHECK" | grep -q "NOTRUNNING"; then
         echo ""
         echo "✓ Training process completed"
+        KEEP_RUNNING=false
         break
     fi
 
+    # A failed check does not count as completed, so the time limit ends the wait
+    if [ $ELAPSED -ge $MAX_RUNTIME ]; then
+        echo ""
+        echo "⚠ WARNING: Maximum runtime reached (${MAX_RUNTIME}s / $((MAX_RUNTIME/3600))h)"
+        echo "  Training may still be running. Check manually: uv run bruno-vast watch"
+        exit 1
+    fi
+
     # Get trial progress
-    TRIAL_COUNT=$(uv run bruno-vast exec "grep -c 'Trial' /workspace/bruno.log 2>/dev/null || echo 0" 2>/dev/null || echo "?")
+    TRIAL_COUNT=$(uv run bruno-vast exec "grep -c 'Running trial' /workspace/bruno.log 2>/dev/null || true" 2>/dev/null || echo "?")
 
     # Show progress
     echo "[$(date +%H:%M:%S)] Elapsed: ${ELAPSED_MIN} min | Trials: ${TRIAL_COUNT}/${TRIALS}"
@@ -186,7 +208,7 @@ echo "Checking results..."
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
 # Check if model was saved
-MODEL_CHECK=$(uv run bruno-vast exec "ls -d /workspace/models/*abliterated* 2>/dev/null || echo 'NOTFOUND'")
+MODEL_CHECK=$(uv run bruno-vast exec "ls -d /workspace/models/$(basename "$MODEL")-bruno 2>/dev/null || echo 'NOTFOUND'") || MODEL_CHECK=NOTFOUND
 
 if echo "$MODEL_CHECK" | grep -q "NOTFOUND"; then
     echo "⚠ WARNING: Model not found in /workspace/models/"
@@ -227,24 +249,13 @@ if [ "$UPLOAD_SUCCESS" = true ]; then
     echo "You can now:"
     echo "  1. Use from phone via HuggingFace inference widget"
     echo "  2. Access via API: InferenceClient('$OUTPUT_REPO')"
-    echo "  3. Download locally: huggingface-cli download $OUTPUT_REPO"
+    echo "  3. Download locally: hf download $OUTPUT_REPO"
     echo ""
 else
     echo "⚠ WARNING: HuggingFace upload verification failed"
     echo "Model may still be processing or upload failed"
     echo "Check manually: https://huggingface.co/$OUTPUT_REPO"
     echo ""
-fi
-
-# Destroy instance
-echo "Destroying instance to stop billing..."
-uv run bruno-vast stop
-
-if [ $? -eq 0 ]; then
-    echo "✓ Instance destroyed"
-else
-    echo "⚠ Failed to destroy instance automatically"
-    echo "Destroy manually at: https://cloud.vast.ai/instances/"
 fi
 
 # Final summary

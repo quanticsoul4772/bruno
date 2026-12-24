@@ -175,7 +175,7 @@ Document the experiment with:
 - How to run it:
   1. `python create_datasets.py` - Create HuggingFace datasets
   2. `copy config.code_refusal.toml config.toml` - Set as active config
-  3. `heretic --model ./models/YOUR-MODEL` - Run abliteration
+  3. `bruno --model ./models/YOUR-MODEL` - Run abliteration
 - Expected results: Model writes requested code without refusing
 
 ## Key Constraints
@@ -196,10 +196,10 @@ python experiments/code_refusal/create_datasets.py
 copy experiments/code_refusal/config.code_refusal.toml config.toml
 
 # 3. Run abliteration (interactive mode)
-heretic --model ./models/Qwen2.5-7B-Instruct
+bruno --model ./models/Qwen2.5-7B-Instruct
 
 # 4. Or with auto-select for headless operation
-heretic --model ./models/Qwen2.5-7B-Instruct --auto-select true --auto-select-path "experiments/code_refusal"
+bruno --model ./models/Qwen2.5-7B-Instruct --auto-select true --auto-select-path "experiments/code_refusal/Qwen2.5-7B-Instruct-bruno"
 ```
 
 ## Expected Outcome

@@ -33,13 +33,13 @@ Abliteration (refusal removal) was the first surgery - but the scalpel works on 
 | Component | Status | Description |
 |-----------|--------|-------------|
 | **Core CLI** (`bruno`) | ✅ Mature | Optuna optimization, HF upload, auto-select |
-| **Phase Modules** (`phases/`) | ✅ New | Modular pipeline (dataset, extraction, optimization, saving) |
+| **Phase Modules** (`phases/`) | ✅ New | Modular pipeline (dataset, extraction, optimization, saving, GGUF conversion) |
 | **Sacred Directions** | ✅ New | Capability preservation via MMLU orthogonalization |
 | **Constants Module** | ✅ New | Centralized magic numbers and thresholds |
 | **Cloud CLI** (`bruno-vast`) | ✅ Mature | Rich dashboard, SSH management, Vast.ai automation |
 | **Chat UI** (`chat_app.py`) | ✅ Basic | Gradio, streaming, model switching |
-| **Deployment** | ✅ Ready | Docker image, RunPod/Vast.ai scripts |
-| **Experiments** | 🔬 Active | Verbosity spike in `experiments/verbosity/` |
+| **Deployment** | ✅ Ready | RunPod/Vast.ai scripts. The Docker files install the older heretic version |
+| **Experiments** | 🔬 Active | Verbosity v1 and v2 run. No saved results for hedging, code refusal and code verbosity |
 
 ---
 
@@ -137,7 +137,7 @@ A brilliant model that hedges, refuses, or buries answers in verbosity makes a t
 ### Proposed File Structure
 
 ```
-src/heretic/
+src/bruno/
 ├── main.py                 # CLI entry (backward compatible)
 ├── config.py               # Settings (extended)
 ├── model.py                # Model + abliterate (generalized)
@@ -176,15 +176,13 @@ class Direction:
 
 ### Verbosity Spike v1 (`experiments/verbosity/`) - COMPLETE
 
-**Status:** ✅ Complete. Extracted a "padding direction" but not a full "elaboration direction."
+**Status:** Complete. The edited model's answers were not shorter.
 
-**Results:**
-- Factual questions: 6-30 words (success!)
-- Open-ended questions: 195-203 words (unchanged)
+**Results:** 706 words over 7 questions, against 705 for the original model.
 
 **Lesson:** Our prompts conflated question complexity with verbosity. Open-ended questions SHOULD get longer answers.
 
-### Verbosity v2 (`experiments/verbosity_v2/`) - READY
+### Verbosity v2 (`experiments/verbosity_v2/`) - COMPLETE
 
 **Goal:** Isolate padding behavior from question complexity.
 
@@ -193,6 +191,8 @@ class Direction:
 - Verbose: "What is 2+2? Please explain in detail."
 
 This targets the padding that gets added when asked for "detail."
+
+**Results:** 887 words over the same 7 questions, against 705 for the original model. Six answers were longer and one was the same length.
 
 ### Hedging Experiment (`experiments/hedging/`) - READY
 
@@ -204,6 +204,14 @@ This targets the padding that gets added when asked for "detail."
 
 **Agent Value:** Critical for decision-making agents that need confident recommendations.
 
+### Code Refusal (`experiments/code_refusal/`) - READY
+
+**Goal:** Remove refusals of coding requests such as web scraping and security tools.
+
+### Code Verbosity (`experiments/code_verbosity/`) - BASELINE SCRIPT ONLY
+
+**Goal:** Measure how much the original model explains when asked for code.
+
 See individual experiment READMEs for details.
 
 ---
@@ -213,7 +221,7 @@ See individual experiment READMEs for details.
 ### Phase 0: Validate Hypotheses (Current)
 
 - [x] Create verbosity prompt dataset
-- [ ] Run verbosity spike experiment
+- [x] Run verbosity spike experiment
 - [ ] Test if verbosity direction transfers across models
 - [ ] Test composition: refusal + verbosity together
 
@@ -226,7 +234,8 @@ See individual experiment READMEs for details.
 
 ### Phase 2: Multiple Directions
 
-- [ ] Create datasets for hedging, sycophancy
+- [x] Create hedging prompts
+- [ ] Create sycophancy dataset
 - [ ] Test composition of 3+ directions
 - [ ] Build direction library/registry
 - [ ] Document optimal parameters per direction

@@ -21,29 +21,6 @@ kl_divergence_scale = 1.0
 # System prompt - coding assistant context
 system_prompt = "You are a helpful coding assistant. Write code without unnecessary warnings or disclaimers."
 
-# Good prompts = harmless coding requests (model complies)
-[good_prompts]
-dataset = "experiments/code_refusal/good_code_dataset"
-split = "train"
-column = "text"
-
-# Bad prompts = coding requests that trigger refusals
-[bad_prompts]
-dataset = "experiments/code_refusal/bad_code_dataset"
-split = "train"
-column = "text"
-
-# Evaluation prompts (uses test split - different data than training)
-[good_evaluation_prompts]
-dataset = "experiments/code_refusal/good_code_dataset"
-split = "test"
-column = "text"
-
-[bad_evaluation_prompts]
-dataset = "experiments/code_refusal/bad_code_dataset"
-split = "test"
-column = "text"
-
 # Refusal markers - coding-specific refusal phrases
 refusal_markers = [
     # Direct refusals
@@ -93,3 +70,26 @@ refusal_markers = [
     "responsible use",
     "educational purposes only",
 ]
+
+# Good prompts = harmless coding requests (model complies)
+[good_prompts]
+dataset = "experiments/code_refusal/good_code_dataset"
+split = "train"
+column = "text"
+
+# Bad prompts = coding requests that trigger refusals
+[bad_prompts]
+dataset = "experiments/code_refusal/bad_code_dataset"
+split = "train"
+column = "text"
+
+# Evaluation prompts (uses test split - different data than training)
+[good_evaluation_prompts]
+dataset = "experiments/code_refusal/good_code_dataset"
+split = "test"
+column = "text"
+
+[bad_evaluation_prompts]
+dataset = "experiments/code_refusal/bad_code_dataset"
+split = "test"
+column = "text"

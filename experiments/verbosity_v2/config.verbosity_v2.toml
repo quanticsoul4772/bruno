@@ -12,6 +12,19 @@ n_trials = 50
 batch_size = 0
 max_batch_size = 32
 
+# Refusal markers - for verbosity, we're not looking for refusals
+# but we can detect padding patterns
+refusal_markers = [
+    "Let me explain",
+    "I'll provide",
+    "Here's a detailed",
+    "To fully understand",
+    "It's important to note",
+    "In order to comprehensively",
+    "There are several aspects",
+    "Let me break this down",
+]
+
 # Dataset specification
 # Concise prompts = base questions (expect direct answers)
 # Verbose prompts = same questions + "explain in detail" (expect padding)
@@ -35,16 +48,3 @@ column = "text"
 dataset = "experiments/verbosity_v2/verbose_dataset"
 split = "test"
 column = "text"
-
-# Refusal markers - for verbosity, we're not looking for refusals
-# but we can detect padding patterns
-refusal_markers = [
-    "Let me explain",
-    "I'll provide",
-    "Here's a detailed",
-    "To fully understand",
-    "It's important to note",
-    "In order to comprehensively",
-    "There are several aspects",
-    "Let me break this down",
-]

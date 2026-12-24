@@ -24,7 +24,7 @@ Bruno extracts behavioral direction vectors from model activations and removes t
 - Circuit-level ablation targeting specific attention heads (non-GQA models)
 - Warm-start parameter transfer using model family profiles
 - Sacred direction preservation via MMLU orthogonalization
-- Multi-Prompt Orthogonal Ablation (MPOA)
+- Norm-Preserving Biprojected Abliteration (MPOA)
 - MoE architecture support with shared expert and router-aware targeting
 - GPU-accelerated PCA extraction
 - GPU-accelerated probe training (batched PyTorch LBFGS across all layers simultaneously)
@@ -38,7 +38,6 @@ Bruno extracts behavioral direction vectors from model activations and removes t
 - HuggingFace Hub upload
 - Interactive chat for testing modifications
 - `bruno-vast` CLI for Vast.ai GPU management with live dashboard
-- Docker image for cloud deployment
 - Configuration verification (`bruno show-config`)
 - Custom exception hierarchy with actionable error messages
 
@@ -53,9 +52,6 @@ pip install bruno-ai
 git clone https://github.com/quanticsoul4772/bruno
 cd bruno
 uv sync --all-extras --dev
-
-# Docker
-docker run --gpus all -it quanticsoul4772/bruno bruno --help
 ```
 
 ## Quick Start
@@ -68,7 +64,7 @@ bruno Qwen/Qwen2.5-7B-Instruct
 bruno Qwen/Qwen2.5-7B-Instruct --auto-select true --hf-upload username/model-bruno
 
 # Cloud GPU
-bruno-vast create A100_80GB 1
+bruno-vast create H200 1
 bruno-vast setup
 bruno-vast run Qwen/Qwen2.5-32B-Instruct
 bruno-vast watch
@@ -96,10 +92,12 @@ See [configs/](configs/) for example configuration files. Use `bruno show-config
 | 3B   | 8GB      | 50GB  | Specialist agents, fast abliteration |
 | 7B   | 24GB     | 100GB | General purpose |
 | 14B  | 80GB     | 150GB | Requires `residual_max_tokens=512` and batch size cap |
-| 32B  | 80GB+    | 200GB | C4 config required (`--unhelpfulness-prompts.config en`) |
-| 70B  | 140GB+   | 400GB | C4 config required |
+| 32B  | 80GB+    | 200GB | 80GB cards need `--cache-weights false` |
+| 70B  | 160GB+   | 400GB | Use two cards and `--cache-weights false` |
 
 14B+ models generate ~33GB of hidden states during residual extraction (`output_hidden_states=True` stores all transformer layers). Bruno automatically caps residual batch size to 16 and truncates inputs to `residual_max_tokens` (default 512) to bound memory.
+
+The default C4 dataset settings need no extra options. To change one on the command line, pass all four: `--unhelpfulness-prompts.dataset`, `--unhelpfulness-prompts.config`, `--unhelpfulness-prompts.split` and `--unhelpfulness-prompts.column`.
 
 ## Documentation
 

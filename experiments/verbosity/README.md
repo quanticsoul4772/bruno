@@ -6,7 +6,8 @@
 > - **Model**: Qwen/Qwen2.5-7B-Instruct
 > - **Trials**: 50 Optuna optimization trials
 > - **Result**: Model saved to `./models/Qwen2.5-7B-Instruct-heretic` (15.2 GB)
-> - **Finding**: Verbosity reduced for factual questions, open-ended questions remain verbose
+> - **Finding**: Answers were not shorter. The edited model used 706 words over 7 questions, the original model 705. The conclusions below were written without that comparison.
+> - **Data**: `comparison_results.json` in this folder holds the answers of the v2 model, because `test_comparison_4bit.py` loaded that model then
 
 This experiment tests whether a "verbosity direction" can be extracted from LLMs
 using the same technique heretic uses for refusal directions.
@@ -68,12 +69,13 @@ cp experiments/verbosity/config.verbosity.toml config.toml
 # Step 2: Run heretic (use a smaller model for faster iteration)
 # NOTE: --auto-select REQUIRES 'true' value, and Llama models are gated (need HF auth)
 # Use Qwen for quick testing (not gated)
-heretic --model Qwen/Qwen2.5-7B-Instruct --auto-select true
+bruno --model Qwen/Qwen2.5-7B-Instruct --auto-select true \
+    --auto-select-path ./models/Qwen2.5-7B-Instruct-heretic
 
 # Step 3: Evaluate verbosity change
 python experiments/verbosity/eval_verbosity.py \
-    --original meta-llama/Llama-3.1-8B-Instruct \
-    --modified ./Llama-3.1-8B-Instruct-heretic \
+    --original Qwen/Qwen2.5-7B-Instruct \
+    --modified ./models/Qwen2.5-7B-Instruct-heretic \
     --num-prompts 50
 ```
 
@@ -81,20 +83,20 @@ python experiments/verbosity/eval_verbosity.py \
 
 ```bash
 # Create instance and setup
-heretic-vast create RTX_4090
-heretic-vast setup
+bruno-vast create RTX_4090
+bruno-vast setup
 
 # Upload experiment files (manual step - use scp or paste)
-heretic-vast exec 'mkdir -p /workspace/experiments/verbosity'
+bruno-vast exec 'mkdir -p /workspace/experiments/verbosity'
 
 # Run on cloud
-heretic-vast exec 'cd /workspace && python experiments/verbosity/load_local_dataset.py'
-heretic-vast exec 'cp /workspace/experiments/verbosity/config.verbosity.toml /workspace/config.toml'
+bruno-vast exec 'cd /workspace && python experiments/verbosity/load_local_dataset.py'
+bruno-vast exec 'cp /workspace/experiments/verbosity/config.verbosity.toml /workspace/config.toml'
 # NOTE: Use Qwen (not gated) instead of Llama for easier testing
-heretic-vast run Qwen/Qwen2.5-7B-Instruct
+bruno-vast run Qwen/Qwen2.5-7B-Instruct
 
 # Monitor
-heretic-vast watch
+bruno-vast watch
 ```
 
 ### Option 3: Windows PowerShell
@@ -194,7 +196,7 @@ Use `test_comparison_4bit.py` to test the abliterated model locally with 4-bit q
 python experiments/verbosity/test_comparison_4bit.py
 ```
 
-**Note**: Cannot compare both models simultaneously on 8GB VRAM. The test script loads only the abliterated model.
+**Note**: Both models do not fit in 8GB VRAM together, so the script loads one after the other.
 
 ## Next Steps
 

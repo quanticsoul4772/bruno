@@ -8,7 +8,7 @@ uv run bruno-vast list
 uv run bruno-vast setup
 uv run bruno-vast watch
 uv run bruno-vast stop
-uv run bruno-vast terminate
+uv run bruno-vast terminate <ID>
 ```
 
 ## Run by Model Size
@@ -19,12 +19,12 @@ bruno Qwen/Qwen2.5-7B-Instruct --auto-select true --n-trials 50 --compile true
 
 # 32B
 bruno Qwen/Qwen2.5-Coder-32B-Instruct \
-  --auto-select --cache-weights true --unhelpfulness-prompts.config en \
+  --auto-select true --cache-weights true \
   --storage sqlite:///study.db --study-name qwen32b --n-trials 200
 
 # 70B
 bruno Qwen/Qwen2.5-70B-Instruct \
-  --auto-select --cache-weights false --unhelpfulness-prompts.config en \
+  --auto-select true --cache-weights false \
   --batch-size 1 --storage sqlite:///study.db --study-name qwen70b --n-trials 200
 ```
 
@@ -59,7 +59,7 @@ for num, kl, ref in trials[:10]:
 
 ```bash
 # Start in tmux (required to capture share URL)
-uv run bruno-vast exec "pkill -f monitor_app; tmux kill-session -t monitor 2>/dev/null; sleep 2; \
+uv run bruno-vast exec "tmux kill-session -t monitor 2>/dev/null; sleep 2; \
   cd /workspace && tmux new-session -d -s monitor \
   'python monitor_app.py --storage sqlite:///DB.db --study STUDY --share --port 7860 2>&1'"
 
@@ -71,7 +71,7 @@ uv run bruno-vast exec "sleep 30 && tmux capture-pane -t monitor -p -S -200 | gr
 
 ```bash
 uv run bruno-vast models
-uv run bruno-vast download <MODEL>
+uv run bruno-vast download <MODEL>  # folder name in /workspace/models
 uv run bruno-vast stop
 ```
 
@@ -80,7 +80,7 @@ uv run bruno-vast stop
 ```bash
 uv build
 scp -P <PORT> dist/bruno_ai-*.whl root@<HOST>:/workspace/
-uv run bruno-vast exec "pip install /workspace/bruno_ai-*.whl --force-reinstall"
+uv run bruno-vast exec "pip install /workspace/bruno_ai-*.whl --force-reinstall --no-deps"
 ```
 
 ## Benchmark Comparison
@@ -100,19 +100,19 @@ python scripts/benchmark_compare.py \
 
 ```bash
 # Check if running
-uv run bruno-vast exec "ps aux | grep 'bruno --model'"
+uv run bruno-vast exec "ps aux | grep '[b]runo'"
 
 # Check errors
 uv run bruno-vast exec "tail -100 /workspace/bruno.log | grep -i error"
 
 # GPU OOM
-uv run bruno-vast exec "dmesg | grep -i 'out of memory'"
+uv run bruno-vast exec "grep -i 'out of memory' /workspace/bruno.log"
 
 # Clear cache after reinstall
 uv run bruno-vast exec "find /usr/local/lib/python3.*/dist-packages/bruno -name '*.pyc' -delete"
 
-# Kill and restart
-uv run bruno-vast exec "pkill -f bruno && rm /workspace/bruno.log"
+# Stop every process with bruno in its command line (the log stays)
+uv run bruno-vast exec "pkill -f '[b]runo'"
 ```
 
 ## Critical Flags
@@ -120,11 +120,11 @@ uv run bruno-vast exec "pkill -f bruno && rm /workspace/bruno.log"
 | Flag | When to Use |
 |------|-------------|
 | `--cache-weights true` | Default for all models (v1.2.0+) |
-| `--cache-weights false` | H100 80GB with 32B models |
-| `--unhelpfulness-prompts.config en` | Required for 32B+ (C4 dataset) |
-| `--auto-select` | Auto-save best trial |
+| `--cache-weights false` | 32B models on 80GB cards, and 70B models |
+| `--unhelpfulness-prompts.*` | Only to change the C4 dataset settings. Pass all four fields |
+| `--auto-select true` | Auto-save best trial |
 | `--storage sqlite:///study.db` | Resume support |
-| `--compile` | torch.compile() speedup |
+| `--compile true` | torch.compile() speedup |
 
 ## Performance Stats (H200, 32B model)
 
@@ -140,12 +140,6 @@ uv run bruno-vast exec "pkill -f bruno && rm /workspace/bruno.log"
 ```
 Cost = GPU_rate * (setup_time + trial_time * n_trials)
 
-Example: 32B on H200 @ $2.14/hr, 200 trials
-= $2.14 * (0.5 + 0.033 * 200) = ~$15
-```
-
-## Git
-
-```bash
-git push fork master   # Always push to fork
+Example: 32B on H200 @ $2.14/hr, 200 trials, 9-11 hours
+= ~$19-24
 ```

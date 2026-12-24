@@ -14,7 +14,7 @@ mkdir -p "${HF_HOME:-/workspace/.cache/huggingface}"
 # Configure HuggingFace token if provided
 if [ -n "$HF_TOKEN" ]; then
     echo "Configuring HuggingFace authentication..."
-    huggingface-cli login --token "$HF_TOKEN" --add-to-git-credential 2>/dev/null || true
+    hf auth login --token "$HF_TOKEN" --add-to-git-credential 2>/dev/null || true
 fi
 
 # =============================================================================
@@ -47,8 +47,8 @@ if [ $# -eq 0 ]; then
     echo ""
     echo "Examples:"
     echo "  heretic Qwen/Qwen3-4B-Instruct-2507"
-    echo "  heretic Qwen/Qwen3-4B-Instruct-2507 --auto-select"
-    echo "  heretic meta-llama/Llama-3.1-8B-Instruct --auto-select --hf-upload user/repo"
+    echo "  heretic Qwen/Qwen3-4B-Instruct-2507 --auto-select true"
+    echo "  heretic meta-llama/Llama-3.1-8B-Instruct --auto-select true --hf-upload user/repo"
     echo ""
     echo "Environment Variables:"
     echo "  HF_TOKEN     - HuggingFace token for gated models and uploads"

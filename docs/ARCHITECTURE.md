@@ -20,7 +20,8 @@ src/bruno/phases/
 ├── dataset_loading.py       # Phase 1: Dataset loading
 ├── direction_extraction.py  # Phase 2: Direction extraction
 ├── optimization.py          # Phase 3: Optuna optimization
-└── model_saving.py          # Phase 4: Model persistence
+├── model_saving.py          # Phase 4: Model persistence
+└── gguf_conversion.py       # Phase 5: GGUF conversion (optional)
 ```
 
 ---
@@ -76,9 +77,9 @@ print(f"Loaded {len(datasets.bad_prompts)} bad prompts")
 ```python
 @dataclass
 class DirectionExtractionResult:
-    refusal_directions: Tensor           # Shape: (n_layers, hidden_dim)
+    refusal_directions: Tensor           # Shape: (n_layers + 1, hidden_dim), index 0 is the embeddings
     use_multi_direction: bool            # Whether to use multi-direction ablation
-    refusal_directions_multi: Tensor | None  # Shape: (n_layers, n_components, hidden_dim)
+    refusal_directions_multi: Tensor | None  # Shape: (n_layers + 1, n_components, hidden_dim)
     direction_weights: list[float] | None    # Weights for each direction component
     helpfulness_direction: Tensor | None     # Protected by build_protected_basis()
     sacred_directions_result: SacredDirectionResult | None  # Protected by build_protected_basis()
@@ -159,7 +160,7 @@ run_optimization(study, objective_function, settings.n_trials)
 
 **Exports**:
 - `save_model_local(model, save_directory)` - Save to local disk
-- `upload_model_huggingface(model, settings, trial, evaluator, repo_id, private, token)` - Upload to HF Hub
+- `upload_model_huggingface(model, settings, trial, evaluator, repo_id, private, token, validation_report, features_active)` - Upload to HF Hub
 
 **Usage**:
 ```python
@@ -180,16 +181,31 @@ upload_model_huggingface(
 
 ---
 
+## Phase 5: GGUF Conversion
+
+**Module**: `phases/gguf_conversion.py`
+
+**Purpose**: Convert the saved model to GGUF and create quantized versions. Runs only with `auto_select` and `enable_gguf_conversion` on, and needs llama.cpp in `tools/llama.cpp`.
+
+**Exports**:
+- `convert_and_quantize(model_path, settings)` - Convert to F16 GGUF, then quantize to each type in `gguf_quantizations`
+- `upload_gguf_files(gguf_files, base_repo_id, token, model_card_text)` - Upload to a companion HF repo
+
+---
+
 ## Constants Module
 
 **Module**: `src/bruno/constants.py`
 
 **Purpose**: Centralize magic numbers and thresholds.
 
-**Dataclasses**:
+**Constant groups**:
 - `Thresholds` - Numerical thresholds (NEAR_ZERO, EPSILON, etc.)
 - `LayerPos` - Layer position fractions for direction extraction
 - `Ablation` - Ablation parameter defaults
+- `Probe` - Supervised probe defaults
+- `Clustering` - Concept cone clustering defaults
+- `Circuit` - Circuit ablation defaults
 - `Memory` - Memory management constants
 - `Validation` - Validation thresholds
 
@@ -213,23 +229,34 @@ end_layer = int(LayerPos.MIDDLE_END * n_layers)
 Bruno uses a structured exception hierarchy for clear error handling:
 
 ```
-BrunoError (base)
+HereticError (base)
 ├── ModelError
-│   ├── ModelNotFoundError
 │   ├── ModelLoadError
-│   ├── ModelInferenceError
-│   └── AbliterationError
+│   └── ModelInferenceError
 ├── DatasetError
-│   ├── DatasetLoadError
-│   └── DatasetValidationError
+│   └── DatasetConfigError
+├── NetworkError
+│   └── NetworkTimeoutError
+├── FileOperationError
+│   └── ValidationFileError
+├── CloudError
+│   └── SSHError
 ├── ConfigurationError
-│   └── BatchSizeError
-├── SacredDirectionError      # NEW: Sacred direction extraction failures
-├── SupervisedProbeError
-├── ConceptConeError
-├── CAAExtractionError
-├── WarmStartError
-└── ... (22+ exception types)
+│   ├── PhaseConfigError
+│   └── WarmStartError
+├── AbliterationError
+│   ├── CircuitAblationError
+│   ├── WeightModificationError
+│   ├── MoEAbliterationError
+│   ├── GateAbliterationError
+│   ├── ResidualExtractionError
+│   └── ExtractionError
+│       ├── SupervisedProbeError
+│       ├── ConceptConeError
+│       ├── CAAExtractionError
+│       └── SacredDirectionError
+└── ResourceError
+    └── BatchSizeError
 ```
 
 ---
@@ -268,6 +295,12 @@ BrunoError (base)
 │   ┌─────────────────┐                                           │
 │   │ 4. MODEL        │  save_model_local()                       │
 │   │    SAVING       │  upload_model_huggingface()               │
+│   └────────┬────────┘                                           │
+│            │                                                    │
+│            ▼                                                    │
+│   ┌─────────────────┐                                           │
+│   │ 5. GGUF         │  convert_and_quantize()                   │
+│   │    (optional)   │  upload_gguf_files()                      │
 │   └─────────────────┘                                           │
 │                                                                 │
 └─────────────────────────────────────────────────────────────────┘
@@ -313,5 +346,6 @@ All phase behavior is controlled via `Settings` in `config.py`:
 - **Direction settings**: `use_pca_extraction`, `n_refusal_directions`, `use_sacred_directions`
 - **Optimization settings**: `n_trials`, `use_warm_start_params`, `storage`
 - **Saving settings**: `auto_select`, `auto_select_path`, `hf_upload`
+- **GGUF settings**: `enable_gguf_conversion`, `gguf_quantizations`, `gguf_upload`
 
 Configuration priority: CLI args > env vars > config.toml > defaults

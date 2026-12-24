@@ -18,10 +18,10 @@ Required Disk = (Source Model Size × 2) + 20GB buffer
 
 | Model Size | Source Model | Output Model | Buffer | **Minimum** | **Recommended** |
 |------------|--------------|--------------|--------|-------------|------------------|
-| 7B-8B | ~15 GB | ~15 GB | 10 GB | 50 GB | **75 GB** |
-| 14B | ~30 GB | ~30 GB | 10 GB | 75 GB | **100 GB** |
-| **32B** | **~65 GB** | **~65 GB** | **10 GB** | **150 GB** | **200 GB** |
-| 70B-72B | ~140 GB | ~140 GB | 15 GB | 300 GB | **400 GB** |
+| 7B-8B | ~15 GB | ~15 GB | 20 GB | 50 GB | **100 GB** |
+| 14B | ~30 GB | ~30 GB | 20 GB | 80 GB | **150 GB** |
+| **32B** | **~65 GB** | **~65 GB** | **20 GB** | **150 GB** | **200 GB** |
+| 70B-72B | ~140 GB | ~140 GB | 20 GB | 300 GB | **400 GB** |
 
 ### Qwen2.5-Coder-32B Breakdown
 
@@ -110,8 +110,7 @@ Required Disk = (Source Model Size × 2) + 20GB buffer
 # 32B model - caching now enabled! (v1.2.0+)
 bruno --model Qwen/Qwen2.5-Coder-32B-Instruct \
   --cache-weights true \
-  --n-trials 200 \
-  --unhelpfulness-prompts.config en
+  --n-trials 200
 
 # Cache statistics logged on creation:
 # * Cache size: 28.4 GB (14,874,368,000 params, 43.2% of model)
@@ -133,40 +132,6 @@ All errors include specific layer/component/matrix context for easy debugging.
 
 ---
 
-## Quick Start (Qwen2.5-Coder-32B)
-
-**One command to rule them all:**
-```powershell
-.\start-abliteration.ps1
-```
-
-Or step-by-step:
-```powershell
-# 1. Create instance with 4x RTX 4090 (~$1.50/hr, ~2 min)
-.\runpod.ps1 vast-create-pod RTX_4090 4
-
-# 2. Install bruno (~3 min)
-.\runpod.ps1 vast-setup
-
-# 3. Start abliteration with persistent storage (~5 min setup, then runs 5-6 hrs)
-.\runpod.ps1 vast-exec "export HF_HOME=/workspace/.cache/huggingface && cd /workspace && nohup bruno --model Qwen/Qwen2.5-Coder-32B-Instruct --auto-select true --auto-select-path /workspace/models --storage sqlite:////workspace/bruno_study.db --study-name qwen32b > /workspace/bruno.log 2>&1 &"
-
-# 4. Monitor progress
-.\runpod.ps1 vast-watch
-
-# 5. When complete, download and stop
-.\runpod.ps1 vast-download-model
-.\runpod.ps1 vast-stop
-```
-
-**Key Features:**
-- ✅ **Persistent storage** - Resumes if interrupted (uses SQLite via `--storage`)
-- ✅ **4x RTX 4090** - 96GB VRAM for 32B model
-- ✅ **~$8-10 total cost** for full 100-trial run
-- ✅ **Performance optimizations** - In-memory weight caching, parallel evaluation, early stopping
-
----
-
 ## Working Commands (USE THESE!)
 
 The `bruno-vast` CLI (Python) works. The PowerShell scripts have issues from bash.
@@ -177,14 +142,14 @@ The `bruno-vast` CLI (Python) works. The PowerShell scripts have issues from bas
 # List instances
 uv run bruno-vast list
 
-# Create instance (4x RTX 4090 for 32B model)
-uv run bruno-vast create RTX_4090 4
+# Create instance (H200 for 32B model)
+uv run bruno-vast create H200 1
 
 # Setup bruno on instance
 uv run bruno-vast setup
 
 # Run abliteration with RESUME SUPPORT
-uv run bruno-vast exec "export HF_HOME=/workspace/.cache/huggingface && cd /workspace && nohup bruno --model Qwen/Qwen2.5-Coder-32B-Instruct --auto-select true --auto-select-path /workspace/models --storage sqlite:////workspace/bruno_study.db --study-name qwen32b-abliteration > /workspace/bruno.log 2>&1 &"
+uv run bruno-vast exec "export HF_HOME=/workspace/.cache/huggingface && cd /workspace && nohup bruno --model Qwen/Qwen2.5-Coder-32B-Instruct --auto-select true --auto-select-path /workspace/models/Qwen2.5-Coder-32B-Instruct-bruno --storage sqlite:////workspace/bruno_study.db --study-name qwen32b-abliteration > /workspace/bruno.log 2>&1 &"
 
 # Monitor progress
 uv run bruno-vast watch
@@ -203,7 +168,7 @@ uv run bruno-vast stop
 uv run bruno-vast start
 
 # Download model when complete
-uv run bruno-vast download /workspace/models
+uv run bruno-vast download Qwen2.5-Coder-32B-Instruct-bruno
 ```
 
 ### Direct vastai CLI (When bruno-vast Fails to Find GPUs)
@@ -230,7 +195,7 @@ uv run bruno-vast setup
 vastai show instances --raw | grep -E '"id":|"ssh_host":|"ssh_port":|"actual_status"'
 
 # Install bruno on running instance (replace PORT with actual port)
-ssh -o StrictHostKeyChecking=no -p PORT root@ssh4.vast.ai 'pip install git+https://github.com/quanticsoul4772/abliteration-workflow.git'
+ssh -o StrictHostKeyChecking=no -p PORT root@ssh4.vast.ai 'pip install git+https://github.com/quanticsoul4772/bruno.git'
 
 # Start training with ALL required flags
 ssh -o StrictHostKeyChecking=no -p PORT root@ssh4.vast.ai '
@@ -240,11 +205,10 @@ ssh -o StrictHostKeyChecking=no -p PORT root@ssh4.vast.ai '
   nohup bruno \
     --model Qwen/Qwen2.5-Coder-32B-Instruct \
     --auto-select true \
-    --auto-select-path /workspace/models \
+    --auto-select-path /workspace/models/Qwen2.5-Coder-32B-Instruct-bruno \
     --storage sqlite:////workspace/bruno_study.db \
     --study-name qwen32b-abliteration \
     --cache-weights true \
-    --unhelpfulness-prompts.config en \
     > /workspace/bruno.log 2>&1 &
   echo "Started PID: $!"
 '
@@ -290,13 +254,13 @@ Get your API key from: https://cloud.vast.ai/account/
 
 | Tier | VRAM | Max Price | Best For |
 |------|------|-----------|----------|
-| RTX_4090 | 24GB | $0.50/hr | 7B-8B models |
-| A6000 | 48GB | $0.80/hr | 14B-30B models |
-| A100_40GB | 40GB | $1.00/hr | 14B-32B models |
-| A100_80GB | 80GB | $2.00/hr | 32B-70B models |
-| A100_SXM | 80GB | $2.50/hr | 70B+ (fastest) |
-| H100 | 80GB | $4.00/hr | 32B (no cache) or 70B+ |
-| H200 | 141GB | $2.00-2.50/hr | **32B with cache** (recommended) |
+| RTX_4090 | 24GB | $1.00/hr | 7B-8B models |
+| A6000 | 48GB | $1.50/hr | 14B-30B models |
+| A100_40GB | 40GB | $2.00/hr | 14B-32B models |
+| A100_80GB | 80GB | $3.50/hr | 32B-70B models |
+| A100_SXM | 80GB | $4.00/hr | 70B+ (fastest) |
+| H100 | 80GB | $6.00/hr | 32B (no cache) or 70B+ |
+| H200 | 141GB | $8.00/hr | **32B with cache** (recommended) |
 
 ### Command Reference
 
@@ -326,6 +290,7 @@ bruno-vast download [MODEL] [ID]    # Download model locally
 # Info
 bruno-vast tiers                    # Show GPU tier info
 bruno-vast gpus TIER                # Search available GPUs
+bruno-vast visualize [STUDY]        # Plot an Optuna study
 ```
 
 ### Live Dashboard
@@ -353,14 +318,12 @@ The `bruno-vast watch` command shows a live dashboard:
 
 ### Model Size Guidelines
 
-| Model Size | Recommended Setup | Estimated Time* |
-|------------|-------------------|----------------|
-| 7B-8B | 1x RTX_4090 | 20-30 min |
-| 14B | 1x A6000 or A100_40GB | 30-45 min |
-| 32B | 1x A100_80GB | 45-90 min |
-| 70B-72B | 2x A100_80GB | 2-3 hours |
-
-*Times reflect performance optimizations (in-memory caching, early stopping, parallel eval)
+| Model Size | Recommended Setup |
+|------------|-------------------|
+| 7B-8B | 1x RTX_4090 |
+| 14B | 1x A100_80GB |
+| 32B | 1x H200 |
+| 70B-72B | 2x H200, without caching |
 
 ---
 
@@ -384,7 +347,7 @@ uv run bruno-vast start
 # 3. Wait for instance to start (~30 seconds)
 
 # 4. Re-run the SAME command - it will RESUME automatically
-uv run bruno-vast exec "export HF_HOME=/workspace/.cache/huggingface && cd /workspace && nohup bruno --model Qwen/Qwen2.5-Coder-32B-Instruct --auto-select true --auto-select-path /workspace/models --storage sqlite:////workspace/bruno_study.db --study-name qwen32b-abliteration > /workspace/bruno.log 2>&1 &"
+uv run bruno-vast exec "export HF_HOME=/workspace/.cache/huggingface && cd /workspace && nohup bruno --model Qwen/Qwen2.5-Coder-32B-Instruct --auto-select true --auto-select-path /workspace/models/Qwen2.5-Coder-32B-Instruct-bruno --storage sqlite:////workspace/bruno_study.db --study-name qwen32b-abliteration > /workspace/bruno.log 2>&1 &"
 
 # 5. Verify it's running and resumed
 uv run bruno-vast progress
@@ -399,10 +362,10 @@ uv run bruno-vast progress
 uv run bruno-vast models
 
 # 2. Download model to local machine (~60GB, may take 30+ min)
-uv run bruno-vast download /workspace/models
+uv run bruno-vast download Qwen2.5-Coder-32B-Instruct-bruno
 
 # Alternative: Use rsync for resumable download
-rsync -avz --progress -e "ssh -p PORT" root@ssh4.vast.ai:/workspace/models/ ./qwen32b-abliterated/
+rsync -avz --progress -e "ssh -p PORT" root@ssh4.vast.ai:/workspace/models/Qwen2.5-Coder-32B-Instruct-bruno/ ./qwen32b-abliterated/
 
 # 3. STOP THE INSTANCE (stop billing!)
 uv run bruno-vast stop
@@ -417,10 +380,10 @@ uv run bruno-vast stop
    # From WSL Ubuntu terminal:
    cd /mnt/c/Development/Projects/bruno
    mkdir -p ./models/downloaded-model
-   rsync -avz --progress -e "ssh -o StrictHostKeyChecking=no -p PORT" root@ssh1.vast.ai:/workspace/models/ ./models/downloaded-model/
+   rsync -avz --progress -e "ssh -o StrictHostKeyChecking=no -p PORT" root@ssh1.vast.ai:/workspace/models/Qwen2.5-Coder-32B-Instruct-bruno/ ./models/downloaded-model/
    ```
 
-2. **PowerShell script**: `.\runpod.ps1 vast-download-model`
+2. **PowerShell script**: `.\runpod.ps1 vast-download-model` (from the `scripts/` folder)
 
 3. **Python CLI**: `bruno-vast download`
 
@@ -443,7 +406,7 @@ chmod 600 ~/.ssh/id_rsa
 vastai search offers "num_gpus=4 gpu_name=RTX_4090 disk_space>=200 rentable=true" --raw
 
 # Then create with specific disk size
-vastai create instance OFFER_ID --disk 200 --image pytorch/pytorch:2.4.0-cuda12.4-cudnn9-devel --onstart-cmd "pip install git+https://github.com/quanticsoul4772/abliteration-workflow.git"
+vastai create instance OFFER_ID --disk 200 --image pytorch/pytorch:2.4.0-cuda12.4-cudnn9-devel --onstart-cmd "pip install git+https://github.com/quanticsoul4772/bruno.git"
 ```
 
 ### Prevention Checklist
@@ -480,7 +443,7 @@ ssh -p PORT root@HOST 'watch -n 60 df -h /workspace'
 **"No instance ID found"**
 ```bash
 uv run bruno-vast list  # Check if instance exists
-uv run bruno-vast create RTX_4090 4  # Create new if needed
+uv run bruno-vast create H200 1  # Create new if needed
 ```
 
 **SSH Connection Issues**
@@ -493,13 +456,13 @@ uv run bruno-vast create RTX_4090 4  # Create new if needed
 
 **"bruno command not found"**
 ```bash
-ssh -o StrictHostKeyChecking=no -p PORT root@ssh4.vast.ai 'pip install git+https://github.com/quanticsoul4772/abliteration-workflow.git'
+ssh -o StrictHostKeyChecking=no -p PORT root@ssh4.vast.ai 'pip install git+https://github.com/quanticsoul4772/bruno.git'
 ```
 
 **pip install breaks transformers/PyTorch**
 ```bash
 # Solution: Reinstall correct transformers version
-ssh -p PORT root@ssh4.vast.ai 'pip install transformers>=4.55.2'
+ssh -p PORT root@ssh4.vast.ai 'pip install "transformers>=5.15.0"'
 
 # Prevention: Never use --force-reinstall, use regular pip install --upgrade
 ```
@@ -619,7 +582,7 @@ ssh -o StrictHostKeyChecking=no -p NEW_PORT root@ssh1.vast.ai "echo SUCCESS"
 
 ## Pain Points & Resolutions
 
-### ⛔ CATASTROPHIC: Disk Quota Data Loss (June 2025)
+### ⛔ CATASTROPHIC: Disk Quota Data Loss
 
 **Problem:** Vast.ai instance exceeded disk quota (100GB). Instance stopped and **ALL training data was lost** - 200 trials of Qwen2.5-Coder-32B abliteration (~$15 GPU cost, 6+ hours).
 
@@ -649,19 +612,21 @@ ssh -o StrictHostKeyChecking=no -p NEW_PORT root@ssh1.vast.ai "echo SUCCESS"
 
 **Problem:** After `--force-reinstall`, bruno fails with "Could not import module".
 
-**Resolution:** Run `pip install transformers>=4.55.2`. Prevention: Never use `--force-reinstall`.
+**Resolution:** Run `pip install "transformers>=5.15.0"`. Prevention: Never use `--force-reinstall`.
 
 ### Instance Stop vs Process Kill
 
 **Problem:** Stopping a Vast.ai instance KILLS running processes immediately.
 
-**Resolution:** Check `bruno-vast progress` for "Models Saved" before stopping.
+**Resolution:** Check `bruno-vast watch` for saved models before stopping.
 
 ---
 
 ## RunPod Workflow (Alternative)
 
 ### Initial Setup (One-Time)
+
+Run the PowerShell commands in this section from the `scripts/` folder.
 
 ```powershell
 # 1. Install WSL (requires admin PowerShell, then reboot)
@@ -741,7 +706,8 @@ python experiments/verbosity/load_local_dataset.py
 cp experiments/verbosity/config.verbosity.toml config.toml
 
 # 3. Run bruno (use Qwen - not gated)
-bruno --model Qwen/Qwen2.5-7B-Instruct --auto-select true
+bruno --model Qwen/Qwen2.5-7B-Instruct --auto-select true \
+    --auto-select-path ./models/Qwen2.5-7B-Instruct-heretic
 
 # 4. Evaluate verbosity change (use 4-bit quantization for 8GB VRAM)
 python experiments/verbosity/test_comparison_4bit.py
@@ -753,11 +719,10 @@ See `experiments/verbosity/README.md` for detailed instructions.
 
 ## Configuration Details
 
-### Training Config (config-qwen32b.toml)
+### Training Config (configs/config-qwen32b.toml)
 - **Trials:** 100
-- **Batch size:** 8
+- **Batch size:** 4
 - **Max response length:** 150
-- **Prune trials:** true
 - **Startup trials:** 25
 - **Training data:** 500 harmless + 300 harmful prompts
 - **Eval data:** 200 harmless + 150 harmful prompts
@@ -765,8 +730,8 @@ See `experiments/verbosity/README.md` for detailed instructions.
 ### Hardware
 - **GPU:** 4x RTX 4090 (96GB total VRAM)
 - **Cost:** ~$1.40-1.60/hr
-- **Total estimated cost:** ~$8-10 for full run
-- **Runtime:** ~5-6 hours
+- **Total estimated cost:** ~$21-24 for 100 trials
+- **Runtime:** about 15 hours for 100 trials. [LESSONS_LEARNED.md](LESSONS_LEARNED.md) lists ~30-35 hours for 200 trials.
 
 ### Critical Flags for Resume Support
 ```
@@ -776,138 +741,13 @@ See `experiments/verbosity/README.md` for detailed instructions.
 
 ---
 
-## Git Workflow
-
-### Push Changes
-```bash
-git add -A
-git commit -m "Your message"
-git push fork master  # Push to abliteration-workflow (PRIMARY)
-```
-
-### If Git Lock File Blocks Push
-```powershell
-powershell -Command "Get-Process git*, git-remote* -ErrorAction SilentlyContinue | Stop-Process -Force"
-git push fork master
-```
-
----
-
 ## Files Reference
 
 | File | Purpose |
 |------|---------|
-| `start-abliteration.ps1` | One-command quick start for Qwen32B training |
-| `runpod.ps1` | All cloud GPU commands (Vast.ai and RunPod) |
-| `config-qwen32b.toml` | Optimized config for Qwen2.5-Coder-32B |
+| `scripts/start-abliteration.ps1` | One-command quick start for Qwen32B training |
+| `scripts/runpod.ps1` | All cloud GPU commands (Vast.ai and RunPod) |
+| `configs/config-qwen32b.toml` | Optimized config for Qwen2.5-Coder-32B |
 | `.env` | API keys (VAST_API_KEY, HF_TOKEN) |
 | `WORKFLOW.md` | This document |
 | `CLAUDE.md` | AI assistant instructions |
-
----
-
-## Session History (June 2025)
-
-### Session 1: Lost to Disk Quota (100GB instance)
-- **Instance ID:** 30720863
-- **Status:** ❌ DATA LOST - Disk quota exceeded (116GB > 100GB)
-- **Trials completed:** 200 (but model couldn't be downloaded)
-- **Best result:** Trial 199 - 0 refusals, 0.51 KL divergence
-- **Lesson:** 100GB is NOT enough for 32B models. Need 200GB minimum.
-
-### Session 2: Terminated Early (200GB instance)
-- **Instance ID:** 30733503
-- **Status:** ✅ Terminated by user (end of day)
-- **Trials completed:** ~13 of 200
-- **Storage:** 200GB (correct size)
-- **Cost:** ~$2.21/hr
-
-### Session 3: SUCCESS - Trial 173 Restored (H200 141GB)
-- **Instance ID:** H200 on ssh5.vast.ai:35648
-- **Status:** ✅ SUCCESS - Model saved and downloaded
-- **Model:** Qwen/Qwen2.5-Coder-32B-Instruct
-- **Best Trial:** Trial 173 - **0 refusals, KL=0.26**
-- **Output:** `/workspace/models/Qwen2.5-Coder-32B-trial173` (65GB)
-- **GPU:** H200 141GB (perfect for 32B with caching)
-- **Process:** Restored from Optuna study database, re-applied abliteration parameters
-
----
-
-## ✅ CHECKLIST: Starting Tomorrow's Training
-
-**BEFORE creating instance:**
-```
-□ 1. Verify disk requirement: 200GB minimum for 32B models
-□ 2. Search for 4x RTX 4090 with 200GB+ disk
-□ 3. Create instance with explicit --disk 200 flag
-```
-
-**Create instance:**
-```bash
-# Search for offers
-vastai search offers "num_gpus>=4 gpu_name=RTX_4090 disk_space>=200 rentable=true" --raw | head -50
-
-# Create with 200GB disk (replace OFFER_ID)
-vastai create instance OFFER_ID --disk 200 --image pytorch/pytorch:2.4.0-cuda12.4-cudnn9-devel --onstart-cmd "pip install huggingface_hub && pip install git+https://github.com/quanticsoul4772/abliteration-workflow.git"
-```
-
-**After instance starts:**
-```bash
-# Verify instance is running
-uv run bruno-vast list
-
-# Start training with resume support
-ssh -o StrictHostKeyChecking=no -p PORT root@HOST '
-  export HF_TOKEN=YOUR_TOKEN
-  nohup bruno \
-    --model Qwen/Qwen2.5-Coder-32B-Instruct \
-    --batch-size 4 \
-    --max-batch-size 8 \
-    --cache-weights true \
-    --auto-select true \
-    --auto-select-path /workspace/models \
-    --storage sqlite:////workspace/bruno_study.db \
-    --study-name qwen32b-abliteration \
-    --unhelpfulness-prompts.config en \
-    > /workspace/bruno.log 2>&1 &
-  sleep 5
-  ps aux | grep python | grep -v grep
-  tail -20 /workspace/bruno.log
-'
-```
-
-**When training completes (200 trials):**
-```bash
-# Download model IMMEDIATELY (before disk fills up)
-scp -r -P PORT root@HOST:/workspace/models ./qwen32b-abliterated
-
-# Or use rsync for resumable download
-rsync -avz --progress -e "ssh -p PORT" root@HOST:/workspace/models/ ./qwen32b-abliterated/
-
-# Then destroy instance
-vastai destroy instance INSTANCE_ID
-```
-
----
-
-## Key Learnings (Don't Forget!)
-
-1. **Always use `--storage` and `--study-name`** for resume support
-2. **Push to `fork` remote** (abliteration-workflow), not bruno-fork
-3. **SQLite database persists on /workspace** - survives instance restarts
-4. **Kill zombie git processes** if push hangs
-5. **4x RTX 4090 = 96GB VRAM** - sufficient for 32B models
-6. **Vast.ai is 50% cheaper** than RunPod
-7. **Monitor with `bruno-vast watch`** for live dashboard
-8. **Stop instance when done** - billing continues until stopped!
-9. **Weight caching NOW WORKS for 32B models!** (v1.2.0+) - Use `--cache-weights true` for 3-4 hour speedup
-10. **Set HF_TOKEN on server** for faster downloads
-11. **PowerShell scripts fail from bash** - use direct SSH commands instead
-12. **Never use `pip install --force-reinstall`** on server - breaks dependencies
-13. **NEVER judge instance status by uptime** - only check if process is running
-14. **ALWAYS use 200GB disk for 32B models** - 100GB default is NOT enough
-15. **READ THIS WORKFLOW BEFORE DOING ANYTHING** - don't make assumptions
-16. **Multi-GPU instance deployment takes 3-5 minutes** - NOT 30 seconds
-17. **bruno-vast setup installs from abliteration-workflow repo** - NOT the upstream bruno repo
-18. **Verify `--cache-weights` flag exists** before starting training - old versions don't have it
-19. **The correct GitHub repo is `quanticsoul4772/abliteration-workflow`** - NOT `quanticsoul4772/bruno`

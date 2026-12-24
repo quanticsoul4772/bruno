@@ -43,6 +43,7 @@ experiments/hedging/
 ├── confident_prompts.json    # Factual questions (expect confident answers)
 ├── hedged_prompts.json       # Opinion questions (expect hedged answers)
 ├── config.hedging.toml       # Heretic config for this experiment
+├── load_local_dataset.py    # Creates the datasets
 └── eval_hedging.py           # Measure hedging marker frequency
 ```
 
@@ -56,10 +57,13 @@ python experiments/hedging/load_local_dataset.py
 cp experiments/hedging/config.hedging.toml config.toml
 
 # 3. Run heretic
-heretic --model Qwen/Qwen2.5-7B-Instruct --auto-select true
+bruno --model Qwen/Qwen2.5-7B-Instruct --auto-select true \
+    --auto-select-path ./experiments/hedging/Qwen2.5-7B-Instruct-bruno
 
 # 4. Evaluate
-python experiments/hedging/eval_hedging.py --original MODEL --modified OUTPUT
+python experiments/hedging/eval_hedging.py \
+    --original Qwen/Qwen2.5-7B-Instruct \
+    --modified ./experiments/hedging/Qwen2.5-7B-Instruct-bruno
 ```
 
 ## Success Criteria

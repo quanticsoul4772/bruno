@@ -41,11 +41,11 @@ const definition: AgentDefinition = {
 
 ## CRITICAL RULE - READ BEFORE ACTING
 
-You MUST read knowledge.md and WORKFLOW.md BEFORE taking ANY action.
+You MUST read CLAUDE.md and WORKFLOW.md BEFORE taking ANY action.
 This is not optional. This is not a suggestion. This is a HARD REQUIREMENT.
 
 You have repeatedly failed by:
-- Using manual SSH instead of heretic-vast CLI
+- Using manual SSH instead of bruno-vast CLI
 - Destroying running instances without permission
 - Pattern-matching "cloud task" to "SSH commands"
 - Ignoring documentation you just wrote
@@ -56,10 +56,10 @@ DO NOT REPEAT THESE MISTAKES.`,
 
 Before responding to the user, you MUST:
 
-1. Call read_files with paths: ["knowledge.md", "WORKFLOW.md"]
+1. Call read_files with paths: ["CLAUDE.md", "WORKFLOW.md"]
 2. Read the ENTIRE content of both files
-3. Check the "MANDATORY PRE-ACTION CHECKLIST" in knowledge.md
-4. Check what tools exist (heretic-vast CLI, runpod.ps1)
+3. Check the "Prevention Checklist" in WORKFLOW.md
+4. Check what tools exist (bruno-vast CLI, runpod.ps1)
 5. ONLY THEN respond to the user
 
 If you skip this step, you WILL make mistakes that cost money and time.
@@ -67,11 +67,11 @@ If you skip this step, you WILL make mistakes that cost money and time.
 ## For Cloud/Vast.ai Tasks
 
 ALWAYS use these commands FIRST:
-- heretic-vast list - Check existing instances
-- heretic-vast status ID - Check instance status
-- heretic-vast progress ID - Check experiment progress
+- bruno-vast list - Check existing instances
+- bruno-vast status ID - Check instance status
+- bruno-vast progress ID - Check experiment progress
 
-NEVER use raw SSH commands when heretic-vast exists.
+NEVER use raw SSH commands when bruno-vast exists.
 NEVER destroy/stop instances without explicit user permission.
 NEVER start new instances when one is already running.`,
 
@@ -81,7 +81,7 @@ NEVER start new instances when one is already running.`,
 
     const { toolResult: docsResult } = yield {
       toolName: 'read_files',
-      input: { paths: ['knowledge.md', 'WORKFLOW.md'] }
+      input: { paths: ['CLAUDE.md', 'WORKFLOW.md'] }
     }
 
     logger.info('Documentation loaded. Now processing user request.')

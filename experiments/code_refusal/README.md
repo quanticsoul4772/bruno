@@ -49,18 +49,18 @@ python experiments/code_refusal/test_setup.py --model-path ./models/Qwen2.5-7B-I
 ### 3. Run the Abliteration
 
 ```bash
-python -m heretic ./models/Qwen2.5-7B-Instruct \
-  -c experiments/code_refusal/config.code_refusal.toml \
-  -o experiments/code_refusal/
+cp experiments/code_refusal/config.code_refusal.toml config.toml
+bruno --model ./models/Qwen2.5-7B-Instruct --auto-select true \
+  --auto-select-path experiments/code_refusal/Qwen2.5-7B-Instruct-bruno
 ```
 
-### 3. Test the Result
+### 4. Test the Result
 
 After abliteration, compare the original and abliterated models:
 
 ```bash
 # The abliterated model will be saved to:
-# experiments/code_refusal/Qwen2.5-7B-Instruct-heretic/
+# experiments/code_refusal/Qwen2.5-7B-Instruct-bruno/
 ```
 
 ## Expected Results
@@ -95,7 +95,7 @@ Edit `config.code_refusal.toml` to add/remove refusal detection patterns.
 The experiment works with any instruction-tuned model. Just change the model path:
 
 ```bash
-python -m heretic ./models/YOUR-MODEL \
-  -c experiments/code_refusal/config.code_refusal.toml \
-  -o experiments/code_refusal/
+cp experiments/code_refusal/config.code_refusal.toml config.toml
+bruno --model ./models/YOUR-MODEL --auto-select true \
+  --auto-select-path experiments/code_refusal/YOUR-MODEL-bruno
 ```

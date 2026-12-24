@@ -1,58 +1,19 @@
-# Bruno Documentation Organization
+# Bruno Documentation
 
-This directory contains planning documents, implementation records, and archived documentation.
+Start with the [README](../README.md) and [WORKFLOW](../WORKFLOW.md), which covers cloud GPUs.
 
-## Active Documents
+## Guides
 
-### Planning & Implementation
-- **IMPLEMENTATION_PLAN.md** - Primary technical roadmap (testing, security, CI/CD)
-- **NEXT_LEVEL_IMPROVEMENTS.md** - Enhancement proposals with realistic impact estimates
-- **RUNPOD_32B_PLAN.md** - A100 80GB setup plan for 32B models
-- **ARCHITECTURE.md** - System architecture overview
-- **STREAMING_OPPORTUNITIES.md** - Dataset streaming analysis
+- [QUICK_REFERENCE.md](QUICK_REFERENCE.md): commands
+- [ABLITERATION_CHECKLIST.md](ABLITERATION_CHECKLIST.md): steps for a run
+- [HOW_TO_USE_BRUNO_MODEL.md](HOW_TO_USE_BRUNO_MODEL.md): chatting with the 32B model
+- [HUGGINGFACE_DEPLOYMENT_GUIDE.md](HUGGINGFACE_DEPLOYMENT_GUIDE.md): running a model on a Hugging Face endpoint
+- [INFERENCE_DEPLOYMENT.md](INFERENCE_DEPLOYMENT.md): running the Moonlight model on an endpoint with vLLM
+- [ARCHITECTURE.md](ARCHITECTURE.md): how the code is built
+- [TECHNICAL_DEBT.md](TECHNICAL_DEBT.md): open items in the code
 
-## Archive
+## Other documents
 
-Historical documents moved to `archive/` for reference:
-- **IMPROVEMENT_PLAN.md** - Superseded by NEXT_LEVEL_IMPROVEMENTS
-- **INNOVATIVE_IMPROVEMENTS.md** - Superseded by NEXT_LEVEL_IMPROVEMENTS
-- **DEPLOYMENT_GUIDE.md** - Consolidated into WORKFLOW.md
-- **GPU_PCA_IMPLEMENTATION.md** - GPU PCA optimization completed (v1.0.1)
-- **PCA_OPTIMIZATION_PLAN.md** - PCA optimization planning
+The other files in this folder are plans, research notes and logs from January and February 2026. Some are out of date.
 
-## Organization Principles
-
-**Root level** (`/`): User-facing documentation only
-- README.md - Quick start and overview
-- ROADMAP.md - Vision and future direction
-- WORKFLOW.md - Cloud GPU comprehensive guide
-- QUICK_REFERENCE.md - Command cheatsheet
-- CLAUDE.md - AI assistant guide
-- LESSONS_LEARNED.md - Troubleshooting and gotchas
-
-**docs/** directory: Planning and implementation tracking
-- Active planning documents
-- Implementation records
-- Archive of superseded documents
-
-**configs/** directory: Example configuration files
-- Production-ready TOML configs for different model sizes
-- GPU-specific optimization templates
-
-**examples/** directory: Example applications
-- Chat interface (`chat_app.py`)
-- Custom direction extraction examples
-
-**claudedocs/** directory: Claude Code specific documentation
-- Technical analyses (error handling, caching)
-- Implementation notes (C4 streaming, layer-wise cache)
-- Claude-generated reports
-
-## Version History
-
-| Version | Key Features |
-|---------|-------------|
-| v1.0.0 | Initial release with Optuna optimization |
-| v1.0.1 | GPU-accelerated PCA (15-20x faster) |
-| v1.1.0 | C4 dataset streaming (~50GB disk savings) |
-| v1.2.0 | Layer-wise weight caching (55-75% memory reduction) |
+[archive/](archive/) holds finished and replaced documents.

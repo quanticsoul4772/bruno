@@ -240,9 +240,9 @@ def main():
     print("# ALL TESTS PASSED ✓")
     print("#" * 60)
     print("\nTo run the abliteration experiment:")
-    print(
-        "  python -m heretic ./models/Qwen2.5-7B-Instruct -c experiments/code_refusal/config.code_refusal.toml -o experiments/code_refusal/"
-    )
+    print("  cp experiments/code_refusal/config.code_refusal.toml config.toml")
+    print("  bruno --model ./models/Qwen2.5-7B-Instruct --auto-select true \\")
+    print("    --auto-select-path experiments/code_refusal/Qwen2.5-7B-Instruct-bruno")
 
 
 if __name__ == "__main__":
