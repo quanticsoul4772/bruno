@@ -305,6 +305,9 @@ Config files must be in `src/<package>/` directory. Verify: `unzip -l dist/*.whl
 ### pip install --force-reinstall
 Breaks environment. Use `--upgrade` instead. If broken: `pip install "transformers>=5.15.0"`.
 
+### Left Padding
+Prompts must be padded on the left. With right padding, shorter prompts in a batch end in pad tokens, which changes residuals, generated text and KL divergence. `Model` sets `padding_side`; do not rely on the tokenizer's default, which is often `right`.
+
 ### Logger Keyword Arguments
 `get_logger()` returns a standard `logging.Logger` unless structured logging is on. Extra keyword arguments such as `logger.warning("msg", layers=3)` raise `TypeError` when that level is enabled. Use `logger.warning("msg: layers=%d", 3)`. Existing `info` and `debug` calls still use the keyword form, so they fail if those levels are enabled.
 

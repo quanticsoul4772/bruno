@@ -827,7 +827,10 @@ class Model:
         # Fallback for tokenizers that don't declare a special pad token.
         if self.tokenizer.pad_token is None:
             self.tokenizer.pad_token = self.tokenizer.eos_token
-            self.tokenizer.padding_side = "left"
+
+        # Prompts must end at the last position. With right padding, shorter prompts
+        # in a batch end in pad tokens, and residuals and generated text follow those.
+        self.tokenizer.padding_side = "left"
 
         self.model = None
 
