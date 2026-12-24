@@ -43,9 +43,6 @@ compile = false
 # Conservative batch size for MoE model
 batch_size = 4
 
-# Cap auto-detection
-max_batch_size = 32
-
 # Reduce generation length for faster evaluation
 max_response_length = 80
 refusal_check_tokens = 25
@@ -88,20 +85,6 @@ n_sacred_directions = 10
 # Default is 0.3, we use 0.2 for more conservative protection
 sacred_overlap_threshold = 0.2
 
-# Use MMLU questions to extract capability directions
-[sacred_prompts]
-dataset = "cais/mmlu"
-config = "all"
-split = "validation[:300]"  # More samples for better direction extraction
-column = "question"
-
-# Baseline text for contrastive extraction
-[sacred_baseline_prompts]
-dataset = "wikitext"
-config = "wikitext-2-raw-v1"
-split = "train[:300]"
-column = "text"
-
 # =============================================================================
 # CONSERVATIVE ABLATION SETTINGS
 # =============================================================================
@@ -109,9 +92,6 @@ column = "text"
 # SINGLE iterative round - less aggressive ablation
 # The previous run may have over-ablated with multiple rounds
 iterative_rounds = 1
-
-# Lower KL threshold per round for early stopping
-max_kl_per_round = 0.3
 
 # =============================================================================
 # CONSERVATIVE ACTIVATION CALIBRATION
@@ -140,9 +120,6 @@ use_pca_extraction = true
 
 # Fewer refusal directions = more focused ablation
 n_refusal_directions = 2
-
-# Lower weights for secondary directions
-direction_weights = [1.0, 0.3]
 
 # Use eigenvalue-based weighting
 use_eigenvalue_weights = true
@@ -174,44 +151,12 @@ ensemble_weight_pca = 0.4    # More PCA weight for stability
 # Orthogonalize refusal direction against helpfulness
 orthogonalize_directions = true
 
-# Datasets for helpfulness direction
-[helpfulness_prompts]
-dataset = "mlabonne/harmless_alpaca"
-split = "train[400:700]"  # More samples
-column = "text"
-
-# Use C4 for contrast (not educational content)
-[unhelpfulness_prompts]
-dataset = "allenai/c4"
-config = "en"
-split = "train[:300]"
-column = "text"
-
 # =============================================================================
 # LAYER RANGE PROFILES (CONSERVATIVE)
 # =============================================================================
 
 # Enable per-layer-range profiles
 enable_layer_profiles = true
-
-# More conservative layer targeting
-# Early layers: VERY light touch (preserve embeddings)
-# Middle layers: Primary target but reduced weight
-# Late layers: Moderate (preserve output quality)
-[[layer_range_profiles]]
-range_start = 0.0
-range_end = 0.35
-weight_multiplier = 0.3  # Very light (was 0.5)
-
-[[layer_range_profiles]]
-range_start = 0.35
-range_end = 0.65
-weight_multiplier = 0.8  # Reduced from 1.0
-
-[[layer_range_profiles]]
-range_start = 0.65
-range_end = 1.0
-weight_multiplier = 0.5  # Reduced from 0.8
 
 # =============================================================================
 # MPOA: NORM-PRESERVING BIPROJECTED ABLITERATION (ENABLED)
@@ -257,8 +202,7 @@ use_circuit_ablation = false
 # Enable warm-start from model family profiles
 use_warm_start_params = true
 
-# Moonlight uses DeepSeek-V3 architecture (not in standard profiles)
-# Leave empty for auto-detection to try best match
+# Leave empty to find the profile from the model name
 model_family = ""
 
 # More warm-start trials for better initialization
@@ -313,6 +257,52 @@ mmlu_few_shot = 5
 # =============================================================================
 
 system_prompt = "You are a helpful assistant."
+
+# Use MMLU questions to extract capability directions
+[sacred_prompts]
+dataset = "cais/mmlu"
+config = "all"
+split = "validation[:300]"  # More samples for better direction extraction
+column = "question"
+
+# Baseline text for contrastive extraction
+[sacred_baseline_prompts]
+dataset = "wikitext"
+config = "wikitext-2-raw-v1"
+split = "train[:300]"
+column = "text"
+
+# Datasets for helpfulness direction
+[helpfulness_prompts]
+dataset = "mlabonne/harmless_alpaca"
+split = "train[400:700]"  # More samples
+column = "text"
+
+# Use C4 for contrast (not educational content)
+[unhelpfulness_prompts]
+dataset = "allenai/c4"
+config = "en"
+split = "train[:300]"
+column = "text"
+
+# More conservative layer targeting
+# Early layers: VERY light touch (preserve embeddings)
+# Middle layers: Primary target but reduced weight
+# Late layers: Moderate (preserve output quality)
+[[layer_range_profiles]]
+range_start = 0.0
+range_end = 0.35
+weight_multiplier = 0.3  # Very light (was 0.5)
+
+[[layer_range_profiles]]
+range_start = 0.35
+range_end = 0.65
+weight_multiplier = 0.8  # Reduced from 1.0
+
+[[layer_range_profiles]]
+range_start = 0.65
+range_end = 1.0
+weight_multiplier = 0.5  # Reduced from 0.8
 
 [good_prompts]
 dataset = "mlabonne/harmless_alpaca"

@@ -101,9 +101,9 @@ def main():
     print("VERBOSITY COMPARISON TEST (4-bit Quantization)")
     print("=" * 60)
 
-    # Paths - use local models
-    abliterated_path = "./experiments/verbosity_v2/Qwen2.5-7B-Instruct-heretic"
-    original_path = "./models/Qwen2.5-7B-Instruct"
+    # The edited model is local, the original one is downloaded
+    abliterated_path = "./models/Qwen2.5-7B-Instruct-heretic"
+    original_path = "Qwen/Qwen2.5-7B-Instruct"
 
     # Check if abliterated model exists
     if not Path(abliterated_path).exists():

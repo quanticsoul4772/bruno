@@ -3,7 +3,7 @@
 #
 # Usage:
 #   docker compose run --rm heretic heretic <model>
-#   docker compose run --rm heretic heretic Qwen/Qwen3-4B-Instruct-2507 --auto-select
+#   docker compose run --rm heretic heretic Qwen/Qwen3-4B-Instruct-2507 --auto-select true
 
 services:
   heretic:

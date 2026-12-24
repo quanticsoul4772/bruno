@@ -1,6 +1,6 @@
 # Verbosity Direction v2 - Improved Experiment
 
-> **STATUS: READY TO RUN**
+> **STATUS: COMPLETE. Answers were not shorter: 887 words over 7 questions, against 705 for the original model.**
 >
 > This experiment improves on the original verbosity spike by using better prompt design
 > that isolates padding behavior from question complexity.
@@ -34,7 +34,8 @@ experiments/verbosity_v2/
 ├── concise_prompts.json      # Base questions (direct answers expected)
 ├── verbose_prompts.json      # Same questions + "explain in detail" instruction
 ├── config.verbosity_v2.toml  # Heretic config for this experiment
-└── eval_verbosity_v2.py      # Evaluation script
+├── load_local_dataset.py     # Creates the datasets
+└── test_comparison_4bit.py   # Compares with the original model
 ```
 
 ## Running the Experiment
@@ -47,7 +48,8 @@ python experiments/verbosity_v2/load_local_dataset.py
 cp experiments/verbosity_v2/config.verbosity_v2.toml config.toml
 
 # 3. Run heretic (Qwen is not gated, easier to test)
-heretic --model Qwen/Qwen2.5-7B-Instruct --auto-select true
+bruno --model Qwen/Qwen2.5-7B-Instruct --auto-select true \
+    --auto-select-path ./experiments/verbosity_v2/Qwen2.5-7B-Instruct-heretic
 
 # 4. Evaluate
 python experiments/verbosity_v2/test_comparison_4bit.py

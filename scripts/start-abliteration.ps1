@@ -55,13 +55,13 @@ function Step3-StartAbliteration {
     Write-Host "  Model: Qwen/Qwen2.5-Coder-32B-Instruct" -ForegroundColor White
     Write-Host "  Trials: 100" -ForegroundColor White
     Write-Host "  Storage: SQLite - resumes if interrupted" -ForegroundColor White
-    Write-Host "  Estimated time: 5-6 hours" -ForegroundColor White
+    Write-Host "  Estimated time: about 15 hours" -ForegroundColor White
     Write-Host ""
 
     Write-Host "Starting abliteration in background..." -ForegroundColor Cyan
 
     # Use single quotes to prevent PowerShell from interpreting special characters
-    & .\runpod.ps1 vast-exec 'export HF_HOME=/workspace/.cache/huggingface; cd /workspace; nohup bruno --model Qwen/Qwen2.5-Coder-32B-Instruct --auto-select true --auto-select-path /workspace/models --storage sqlite:////workspace/bruno_study.db --study-name qwen32b-abliteration > /workspace/bruno.log 2>&1 &'
+    & .\runpod.ps1 vast-exec 'export HF_HOME=/workspace/.cache/huggingface; cd /workspace; nohup bruno --model Qwen/Qwen2.5-Coder-32B-Instruct --device-map balanced --cache-weights false --iterative-rounds 1 --batch-size 4 --n-trials 100 --auto-select true --auto-select-path /workspace/models/Qwen2.5-Coder-32B-Instruct-bruno --storage sqlite:////workspace/bruno_study.db --study-name qwen32b-abliteration > /workspace/bruno.log 2>&1 &'
 
     Start-Sleep -Seconds 3
 
@@ -81,7 +81,7 @@ switch ($Step) {
         Write-Host "This script will:" -ForegroundColor White
         Write-Host "  1. Create a Vast.ai instance with 4x RTX 4090" -ForegroundColor White
         Write-Host "  2. Install bruno" -ForegroundColor White
-        Write-Host "  3. Start the abliteration - runs 5-6 hours" -ForegroundColor White
+        Write-Host "  3. Start the abliteration - runs about 15 hours" -ForegroundColor White
         Write-Host ""
 
         $confirm = Read-Host "Continue? (y/n)"

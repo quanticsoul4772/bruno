@@ -333,6 +333,7 @@ class TestModelAbliterate:
         from bruno.model import AbliterationParameters, LayerRangeProfile, Model
 
         mock_model = MagicMock()
+        mock_model.protected_basis = None
         # Use PropertyMock to properly mock the dtype property
         type(mock_model.model).dtype = property(lambda self: torch.float32)
 
@@ -404,6 +405,7 @@ class TestModelAbliterate:
 
         # Create a mock model with real tensors for modification
         mock_model = MagicMock()
+        mock_model.protected_basis = None
         # Use PropertyMock to properly mock the dtype property
         type(mock_model.model).dtype = property(lambda self: torch.float32)
 
@@ -528,6 +530,7 @@ class TestModelAbliterate:
         from bruno.model import AbliterationParameters, Model
 
         mock_model = MagicMock()
+        mock_model.protected_basis = None
         # Use PropertyMock to properly mock the dtype property
         type(mock_model.model).dtype = property(lambda self: torch.float32)
 
@@ -679,11 +682,11 @@ class TestModelLogprobs:
 
         mock_model = MagicMock()
 
-        # Mock generate_cached to return logits in scores
+        # Mock generate_cached to return logits
         mock_inputs = {"input_ids": torch.tensor([[1, 2, 3]])}
         mock_logits = torch.randn(2, 32000)  # 2 prompts, 32000 vocab
         mock_outputs = MagicMock()
-        mock_outputs.scores = [mock_logits]  # First (only) generated token
+        mock_outputs.logits = [mock_logits]  # First (only) generated token
         mock_model.generate_cached = MagicMock(return_value=(mock_inputs, mock_outputs))
 
         logprobs = Model.get_logprobs(mock_model, ["Prompt 1", "Prompt 2"])
@@ -705,7 +708,7 @@ class TestModelLogprobs:
 
         call_count = [0]
 
-        def mock_get_logprobs(prompts, n_tokens=1):
+        def mock_get_logprobs(prompts, n_tokens=1, forced_tokens=None):
             call_count[0] += 1
             if call_count[0] == 1:
                 return batch1_logprobs
@@ -1122,6 +1125,7 @@ class TestModelIterativeAblation:
         from bruno.model import AbliterationParameters, Model
 
         mock_model = MagicMock()
+        mock_model.protected_basis = None
         mock_model.model.dtype = torch.float32
         mock_model.settings.batch_size = 2
 
@@ -1176,6 +1180,7 @@ class TestModelIterativeAblation:
         from bruno.model import AbliterationParameters, Model
 
         mock_model = MagicMock()
+        mock_model.protected_basis = None
         mock_model.model.dtype = torch.float32
 
         # Mock residuals that are nearly identical (low magnitude)
@@ -1361,7 +1366,7 @@ class TestModelMultiTokenLogprobs:
 
         mock_logits = torch.randn(2, 32000)
         mock_outputs = MagicMock()
-        mock_outputs.scores = [mock_logits]
+        mock_outputs.logits = [mock_logits]
         mock_inputs = {"input_ids": torch.tensor([[1, 2, 3]])}
         mock_model.generate_cached.return_value = (mock_inputs, mock_outputs)
 
@@ -1378,7 +1383,7 @@ class TestModelMultiTokenLogprobs:
 
         # 3 tokens generated
         mock_outputs = MagicMock()
-        mock_outputs.scores = [
+        mock_outputs.logits = [
             torch.randn(2, 32000),
             torch.randn(2, 32000),
             torch.randn(2, 32000),
@@ -1890,7 +1895,8 @@ class TestMoETwoStageAbliteration:
         mock_model.modify_expert_biases.assert_not_called()
 
     def test_abliterate_moe_two_stage_handles_tracking_failure(self):
-        """Test two-stage abliteration handles activation tracking failure gracefully."""
+        """Test two-stage abliteration raises if activation tracking fails."""
+        from bruno.exceptions import MoEAbliterationError
         from bruno.model import AbliterationParameters, Model
 
         mock_model = MagicMock()
@@ -1911,17 +1917,15 @@ class TestMoETwoStageAbliteration:
             ),
         }
 
-        stats = Model.abliterate_moe_two_stage(
-            mock_model,
-            refusal_directions,
-            ["bad"],
-            parameters,
-            mock_evaluator,
-        )
-
-        # Should return early with only gates_ablated populated
-        assert stats["gates_ablated"] == 4
-        assert stats.get("experts_ablated", 0) == 0
+        # main.py falls back to another path on this error
+        with pytest.raises(MoEAbliterationError):
+            Model.abliterate_moe_two_stage(
+                mock_model,
+                refusal_directions,
+                ["bad"],
+                parameters,
+                mock_evaluator,
+            )
 
 
 class TestMoEExpertComplianceScores:

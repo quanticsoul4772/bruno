@@ -15,16 +15,18 @@ workflow into discrete, testable phases:
 Usage:
     from bruno.phases import DatasetBundle, DirectionExtractionResult
     from bruno.phases.dataset_loading import load_datasets
-    from bruno.phases.direction_extraction import extract_directions
+    from bruno.phases.direction_extraction import extract_refusal_directions
     from bruno.phases.gguf_conversion import convert_and_quantize
 """
 
 from .dataset_loading import DatasetBundle, load_datasets
 from .direction_extraction import (
     DirectionExtractionResult,
-    apply_helpfulness_orthogonalization,
+    build_protected_basis,
+    extract_helpfulness_direction,
     extract_refusal_directions,
     extract_sacred_directions,
+    protect_directions,
 )
 from .gguf_conversion import convert_and_quantize, upload_gguf_files
 from .model_saving import save_model_local, upload_model_huggingface
@@ -36,9 +38,11 @@ __all__ = [
     "load_datasets",
     # Direction extraction
     "DirectionExtractionResult",
-    "apply_helpfulness_orthogonalization",
+    "extract_helpfulness_direction",
     "extract_refusal_directions",
     "extract_sacred_directions",
+    "build_protected_basis",
+    "protect_directions",
     # Optimization
     "create_study",
     "enqueue_warm_start_trials",

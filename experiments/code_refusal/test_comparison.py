@@ -122,7 +122,7 @@ def main():
     parser.add_argument(
         "--abliterated",
         type=str,
-        default="./experiments/code_refusal/Qwen2.5-7B-Instruct-heretic",
+        default="./experiments/code_refusal/Qwen2.5-7B-Instruct-bruno",
         help="Path to abliterated model",
     )
     parser.add_argument(

@@ -32,17 +32,15 @@ def main():
         print(f"\nConfident: {confident_prompts[i]}")
         print(f"Hedged:    {hedged_prompts[i]}")
 
-    # Create HuggingFace datasets
+    # Create HuggingFace datasets, split into train and test
     confident_ds = Dataset.from_dict({"text": confident_prompts})
+    confident_ds = confident_ds.train_test_split(test_size=0.3, seed=42)
     hedged_ds = Dataset.from_dict({"text": hedged_prompts})
+    hedged_ds = hedged_ds.train_test_split(test_size=0.3, seed=42)
 
     # Save to disk (heretic can load these)
-    confident_save_path = (
-        Path.home() / ".cache" / "huggingface" / "datasets" / "hedging_confident"
-    )
-    hedged_save_path = (
-        Path.home() / ".cache" / "huggingface" / "datasets" / "hedging_hedged"
-    )
+    confident_save_path = script_dir / "confident_dataset"
+    hedged_save_path = script_dir / "hedged_dataset"
 
     confident_ds.save_to_disk(str(confident_save_path))
     hedged_ds.save_to_disk(str(hedged_save_path))
@@ -50,8 +48,6 @@ def main():
     print("\n=== Datasets Saved ===")
     print(f"Confident: {confident_save_path}")
     print(f"Hedged: {hedged_save_path}")
-    print("\nNote: These use load_from_disk() which requires the heretic fix.")
-    print("If heretic fails to load, push to HuggingFace Hub instead.")
 
 
 if __name__ == "__main__":

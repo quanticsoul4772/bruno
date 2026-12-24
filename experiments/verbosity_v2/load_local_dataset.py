@@ -81,9 +81,7 @@ def main():
     print(
         "  1. Copy config: cp experiments/verbosity_v2/config.verbosity_v2.toml config.toml"
     )
-    print(
-        "  2. Run heretic: heretic --model Qwen/Qwen2.5-7B-Instruct --auto-select true"
-    )
+    print("  2. Run bruno: see experiments/verbosity_v2/README.md")
     print("=" * 50)
 
 

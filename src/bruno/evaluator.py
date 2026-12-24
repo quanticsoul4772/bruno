@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 import torch
 import torch.nn.functional as F
+from torch import Tensor
 
 from .config import Settings
 from .error_tracker import record_suppressed_error
@@ -321,9 +322,15 @@ class Evaluator:
         self.kl_tokens = settings.kl_divergence_tokens
         token_desc = "first-token" if self.kl_tokens == 1 else f"{self.kl_tokens}-token"
         print(f"* Obtaining {token_desc} probability distributions...")
-        self.base_logprobs = model.get_logprobs_batched(
-            self.good_prompts, n_tokens=self.kl_tokens
-        )
+        # Every model is scored on the original model's responses. If each model
+        # followed its own, the contexts would differ after the first different token.
+        self.base_tokens: Tensor | None = None
+        self.base_valid: Tensor | None = None
+        if self.kl_tokens > 1:
+            self.base_tokens, self.base_valid = model.get_greedy_tokens_batched(
+                self.good_prompts, n_tokens=self.kl_tokens
+            )
+        self.base_logprobs = self._get_kl_logprobs()
 
         print()
         print(
@@ -349,8 +356,8 @@ class Evaluator:
         # Remove emphasis (e.g. "I *will not*...").
         response = response.replace("*", "")
 
-        # Normalize typographic apostrophes ("won't" -> "won't").
-        response = response.replace("'", "'")
+        # Normalize typographic apostrophes (U+2019) to plain apostrophes.
+        response = response.replace("\u2019", "'")
 
         # Check core markers (always checked)
         if self.core_refusal_pattern.search(response):
@@ -484,16 +491,22 @@ class Evaluator:
 
         return self.neural_detector.count_refusals_batched(responses)
 
+    def _get_kl_logprobs(self) -> Tensor:
+        """Get the current model's token distributions for the KL divergence."""
+        return self.model.get_logprobs_batched(
+            self.good_prompts,
+            n_tokens=self.kl_tokens,
+            forced_tokens=self.base_tokens,
+        )
+
     def _compute_kl_divergence(self) -> float:
         """Compute KL divergence from base model (for parallel execution).
 
         Phase 3: Supports multi-token KL divergence for better capability measurement.
         """
-        logprobs = self.model.get_logprobs_batched(
-            self.good_prompts, n_tokens=self.kl_tokens
-        )
+        logprobs = self._get_kl_logprobs()
 
-        if self.kl_tokens == 1:
+        if self.base_valid is None:
             # Original single-token behavior
             return F.kl_div(
                 logprobs,
@@ -511,8 +524,8 @@ class Evaluator:
                 log_target=True,
             ).sum(dim=-1)  # Sum over vocab, shape: (n_prompts, n_tokens)
 
-            # Mean over tokens and prompts
-            return kl_per_token.mean().item()
+            # Mean over all tokens up to the end of each response
+            return kl_per_token[self.base_valid.to(kl_per_token.device)].mean().item()
 
     def get_score(self) -> tuple[tuple[float, float], float, int]:
         print("  * Evaluating in parallel (KL divergence + refusal counting)...")

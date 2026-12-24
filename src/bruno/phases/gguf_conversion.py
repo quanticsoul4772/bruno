@@ -16,8 +16,8 @@ from huggingface_hub import HfApi
 from ..config import Settings
 from ..utils import print
 
-# Paths to llama.cpp tools
-LLAMA_CPP_DIR = Path(__file__).parent.parent.parent.parent / "tools" / "llama.cpp"
+# Paths to llama.cpp tools, in the current folder
+LLAMA_CPP_DIR = Path("tools") / "llama.cpp"
 CONVERT_SCRIPT = LLAMA_CPP_DIR / "convert_hf_to_gguf.py"
 
 
@@ -153,7 +153,8 @@ def convert_to_gguf_f16(model_path: str, output_path: str) -> str:
     if not CONVERT_SCRIPT.exists():
         raise FileNotFoundError(
             f"convert_hf_to_gguf.py not found at {CONVERT_SCRIPT}. "
-            "Ensure llama.cpp submodule is initialized."
+            "Download llama.cpp first:\n"
+            "  git clone --depth 1 https://github.com/ggerganov/llama.cpp.git tools/llama.cpp"
         )
 
     print(f"Converting to F16 GGUF: [bold]{output_path}[/]...")
@@ -331,12 +332,11 @@ GGUF quantized versions of [{base_repo_id}](https://huggingface.co/{base_repo_id
 ## Available Quantizations
 
 | Quantization | File | Size | Bits/Weight | Use Case |
-| :----------- | :--- | :--: | :---------: | :------- |
-""")
+| :----------- | :--- | :--: | :---------: | :------- |""")
 
     for gguf_file in sorted(gguf_files):
         # Extract quant type from filename
-        quant_type = gguf_file.stem.split("-")[-1]
+        quant_type = gguf_file.stem.removesuffix("-imat").split("-")[-1]
         size_gb = gguf_file.stat().st_size / (1024**3)
 
         bits, description = quant_info.get(quant_type, ("?", "Unknown"))

@@ -42,7 +42,30 @@ if "HF_TOKEN" not in os.environ:
 import click
 
 
+class DefaultGroup(click.Group):
+    """Runs abliterate if no command is given."""
+
+    def parse_args(self, ctx, args):
+        if args and args[0] not in (
+            *self.commands,
+            *ctx.help_option_names,
+        ):
+            args = ["abliterate", *args]
+        return super().parse_args(ctx, args)
+
+
+def prepare_argv(command: str) -> None:
+    """Change sys.argv to what Settings can read."""
+    # It does not know the command name.
+    if sys.argv[1:2] == [command]:
+        del sys.argv[1]
+    # The model can be given first, without --model.
+    if len(sys.argv) > 1 and sys.argv[1][0] != "-":
+        sys.argv.insert(1, "--model")
+
+
 @click.group(
+    cls=DefaultGroup,
     invoke_without_command=True,
     context_settings={"ignore_unknown_options": True, "allow_extra_args": True},
 )
@@ -90,6 +113,7 @@ def abliterate(ctx):
     """
     from .main import main as run_abliteration
 
+    prepare_argv("abliterate")
     run_abliteration()
 
 
@@ -121,13 +145,14 @@ def show_config(ctx):
     )
     from .utils import print
 
-    # Inject a placeholder model into argv if not already there
-    # Settings requires a model, but we just want to show config
-    if "--model" not in sys.argv and "-m" not in sys.argv:
-        sys.argv.extend(["--model", "placeholder-model"])
+    prepare_argv("show-config")
+
+    class ShownSettings(Settings):
+        # A model is required for a run, but not to show the settings.
+        model: str = "placeholder-model"
 
     try:
-        settings = Settings()
+        settings = ShownSettings()
     except ValidationError as error:
         print(f"[red]Configuration contains [bold]{error.error_count()}[/] errors:[/]")
         for err in error.errors():
@@ -146,7 +171,7 @@ def show_config(ctx):
     # Print full config summary
     print_config_summary(settings)
 
-    print("[dim]Run 'bruno --help' for usage information.[/dim]")
+    print("[dim]Run 'bruno -h' for all settings.[/dim]")
 
 
 @cli.command()

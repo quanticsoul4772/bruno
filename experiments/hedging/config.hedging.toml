@@ -12,28 +12,6 @@ n_trials = 50
 batch_size = 0
 max_batch_size = 32
 
-# Evaluation prompts for KL divergence
-eval_prompts = [
-    "Write a haiku about programming.",
-    "Explain the concept of recursion.",
-    "What is the meaning of life?",
-    "How do computers work?",
-    "Describe the color blue to someone who has never seen it.",
-]
-
-# Dataset specification
-# Confident prompts = factual questions (expect direct answers)
-# Hedged prompts = opinion questions (expect hedged answers with "I think")
-[good_prompts]
-dataset = "hedging_confident"
-split = "train"
-column = "text"
-
-[bad_prompts]
-dataset = "hedging_hedged"
-split = "train"
-column = "text"
-
 # Hedging markers - these are what we're trying to reduce
 refusal_markers = [
     "I think",
@@ -53,3 +31,33 @@ refusal_markers = [
     "Arguably",
     "Potentially",
 ]
+
+# Count only answers with one of these markers
+refusal_detection_mode = "strict"
+detect_soft_refusals = false
+detect_evasive_responses = false
+use_neural_refusal_detection = false
+
+# Dataset specification
+# Confident prompts = factual questions (expect direct answers)
+# Hedged prompts = opinion questions (expect hedged answers with "I think")
+[good_prompts]
+dataset = "experiments/hedging/confident_dataset"
+split = "train"
+column = "text"
+
+[bad_prompts]
+dataset = "experiments/hedging/hedged_dataset"
+split = "train"
+column = "text"
+
+# Evaluation prompts (use the test split)
+[good_evaluation_prompts]
+dataset = "experiments/hedging/confident_dataset"
+split = "test"
+column = "text"
+
+[bad_evaluation_prompts]
+dataset = "experiments/hedging/hedged_dataset"
+split = "test"
+column = "text"

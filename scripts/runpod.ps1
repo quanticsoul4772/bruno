@@ -1369,7 +1369,7 @@ export HF_HOME=/workspace/.cache/huggingface
 cd /workspace
 echo 'Starting Heretic abliteration...'
 echo ''
-bruno Qwen/Qwen3-4B-Instruct-2507
+bruno Qwen/Qwen3-4B-Instruct-2507 --auto-select true --auto-select-path /workspace/models/Qwen-Qwen3-4B-Instruct-2507-bruno
 "@
 
             # Long timeout for model download + abliteration
@@ -1400,13 +1400,17 @@ bruno Qwen/Qwen3-4B-Instruct-2507
         Write-Host ""
 
         if ($USE_WSL_SSH -and (Test-WSLAvailable)) {
+            $modelName = $Arg1 -replace '/', '-'
+            $outputPath = "/workspace/models/$modelName-bruno"
+
             $runCommands = @"
 export HF_HOME=/workspace/.cache/huggingface
 cd /workspace
 echo 'Starting Heretic abliteration...'
 echo 'Model: $Arg1'
+echo 'Output: $outputPath'
 echo ''
-bruno $Arg1
+bruno $Arg1 --auto-select true --auto-select-path $outputPath
 "@
 
             # Long timeout for model download + abliteration
@@ -1568,14 +1572,14 @@ tail -20 vllm.log
         if ($HF_TOKEN) {
             Write-Host "Using token from script configuration..." -ForegroundColor Green
             if ($USE_WSL_SSH -and (Test-WSLAvailable)) {
-                $output = Invoke-WSLSSHCommand -Commands "huggingface-cli login --token $HF_TOKEN"
+                $output = Invoke-WSLSSHCommand -Commands "hf auth login --token $HF_TOKEN"
                 Write-Host $output
             }
         } else {
             Write-Host "Enter HuggingFace token:" -ForegroundColor Yellow
             $token = Read-Host
             if ($USE_WSL_SSH -and (Test-WSLAvailable)) {
-                $output = Invoke-WSLSSHCommand -Commands "huggingface-cli login --token $token"
+                $output = Invoke-WSLSSHCommand -Commands "hf auth login --token $token"
                 Write-Host $output
             }
         }
@@ -1586,7 +1590,7 @@ tail -20 vllm.log
     "hf-test" {
         Write-Host "Testing HuggingFace authentication..." -ForegroundColor Green
         if ($USE_WSL_SSH -and (Test-WSLAvailable)) {
-            $output = Invoke-WSLSSHCommand -Commands "huggingface-cli whoami"
+            $output = Invoke-WSLSSHCommand -Commands "hf auth whoami"
             Write-Host $output
         } else {
             Write-Host "ERROR: WSL required." -ForegroundColor Red
@@ -2274,7 +2278,7 @@ echo 'Starting Heretic abliteration...'
 echo 'Model: $Arg1'
 echo 'Output: $outputPath'
 echo ''
-bruno $Arg1 --auto-select --auto-select-path $outputPath
+bruno $Arg1 --auto-select true --auto-select-path $outputPath
 "@
 
         $output = Invoke-VastSSHCommand -Commands $runCommands -InstanceId $instanceId -TimeoutSeconds 60
@@ -2401,7 +2405,7 @@ ls -la /workspace/*.db 2>/dev/null; ls -la /workspace/models/ 2>/dev/null; echo 
             Write-Host ""
 
             # Get all status info in one SSH call for efficiency
-            $statusCommands = 'PROC=$(ps aux | grep "[h]eretic" | head -1); if [ -n "$PROC" ]; then MODEL=$(echo "$PROC" | awk "{for(i=1;i<=NF;i++) if(\$i ~ /\\//) print \$i}" | head -1); RUNTIME=$(echo "$PROC" | awk "{print \$10}"); CPU=$(echo "$PROC" | awk "{print \$3}"); MEM=$(echo "$PROC" | awk "{print \$4}"); echo "PROCESS:RUNNING"; echo "MODEL:$MODEL"; echo "RUNTIME:$RUNTIME"; echo "CPU:$CPU"; echo "MEM:$MEM"; else echo "PROCESS:STOPPED"; fi; echo "---"; nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw --format=csv,noheader,nounits 2>/dev/null; echo "---"; if [ -d /workspace/models ]; then ls -1 /workspace/models/ 2>/dev/null | head -5; else echo "(none)"; fi; echo "---"; df -h /workspace 2>/dev/null | tail -1 | awk "{print \$3\"/\"\$2\" (\"\$5\" used)"}"'
+            $statusCommands = 'PROC=$(ps aux | grep "[b]runo" | head -1); if [ -n "$PROC" ]; then MODEL=$(echo "$PROC" | awk "{for(i=1;i<=NF;i++) if(\$i ~ /\\//) print \$i}" | head -1); RUNTIME=$(echo "$PROC" | awk "{print \$10}"); CPU=$(echo "$PROC" | awk "{print \$3}"); MEM=$(echo "$PROC" | awk "{print \$4}"); echo "PROCESS:RUNNING"; echo "MODEL:$MODEL"; echo "RUNTIME:$RUNTIME"; echo "CPU:$CPU"; echo "MEM:$MEM"; else echo "PROCESS:STOPPED"; fi; echo "---"; nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw --format=csv,noheader,nounits 2>/dev/null; echo "---"; if [ -d /workspace/models ]; then ls -1 /workspace/models/ 2>/dev/null | head -5; else echo "(none)"; fi; echo "---"; df -h /workspace 2>/dev/null | tail -1 | awk "{print \$3\"/\"\$2\" (\"\$5\" used)"}"'
 
             $output = Invoke-VastSSHCommand -Commands $statusCommands -InstanceId $instanceId -Quiet -TimeoutSeconds 15
 
@@ -2553,12 +2557,12 @@ ls -la /workspace/*.db 2>/dev/null; ls -la /workspace/models/ 2>/dev/null; echo 
 
         if ($HF_TOKEN) {
             Write-Host "Configuring HuggingFace token on Vast.ai instance..." -ForegroundColor Green
-            $output = Invoke-VastSSHCommand -Commands "huggingface-cli login --token $HF_TOKEN" -InstanceId $instanceId
+            $output = Invoke-VastSSHCommand -Commands "hf auth login --token $HF_TOKEN" -InstanceId $instanceId
             Write-Host $output
         } else {
             Write-Host "Enter HuggingFace token:" -ForegroundColor Yellow
             $token = Read-Host
-            $output = Invoke-VastSSHCommand -Commands "huggingface-cli login --token $token" -InstanceId $instanceId
+            $output = Invoke-VastSSHCommand -Commands "hf auth login --token $token" -InstanceId $instanceId
             Write-Host $output
         }
 
@@ -2578,7 +2582,7 @@ ls -la /workspace/*.db 2>/dev/null; ls -la /workspace/models/ 2>/dev/null; echo 
         }
 
         Write-Host "Testing HuggingFace authentication on Vast.ai..." -ForegroundColor Green
-        $output = Invoke-VastSSHCommand -Commands "huggingface-cli whoami" -InstanceId $instanceId -Quiet
+        $output = Invoke-VastSSHCommand -Commands "hf auth whoami" -InstanceId $instanceId -Quiet
         Write-Host $output
     }
 

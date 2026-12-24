@@ -52,3 +52,6 @@ nohup.out
 # Build artifacts
 *.whl
 *.tar.gz
+
+# Downloaded separately for GGUF conversion
+tools/llama.cpp/

@@ -33,6 +33,10 @@ class NumericalThresholds:
     # Minimum magnitude warning threshold after orthogonalization
     LOW_MAGNITUDE_WARNING: float = 0.5
 
+    # Fraction of a direction that must remain outside the protected span.
+    # Below this the remainder is float32 noise, so the layer is left unedited.
+    MIN_UNPROTECTED_FRACTION: float = 1e-4
+
     # Minimum probe accuracy for cross-validation
     MIN_PROBE_CV_ACCURACY: float = 0.5
 
@@ -209,6 +213,7 @@ Validation = ValidationDefaults()
 NEAR_ZERO = Thresholds.NEAR_ZERO
 EPSILON = Thresholds.EPSILON
 LOW_MAGNITUDE_WARNING = Thresholds.LOW_MAGNITUDE_WARNING
+MIN_UNPROTECTED_FRACTION = Thresholds.MIN_UNPROTECTED_FRACTION
 SACRED_PCA_ALPHA = Ablation.SACRED_PCA_ALPHA
 MAX_OOM_RETRIES = Memory.MAX_OOM_RETRIES
 CACHE_CLEAR_INTERVAL = Memory.CACHE_CLEAR_INTERVAL

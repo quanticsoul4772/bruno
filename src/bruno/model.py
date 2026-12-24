@@ -19,6 +19,8 @@ from transformers import (
     AutoModelForCausalLM,
     AutoTokenizer,
     BatchEncoding,
+    LogitsProcessor,
+    LogitsProcessorList,
     PreTrainedTokenizerBase,
     TextStreamer,
 )
@@ -28,6 +30,7 @@ from .config import Settings
 from .constants import (
     CACHE_CLEAR_INTERVAL,
     EPSILON,
+    MIN_UNPROTECTED_FRACTION,
     NEAR_ZERO,
     SACRED_PCA_ALPHA,
     Memory,
@@ -64,6 +67,168 @@ def _should_clear_cache() -> bool:
         return mem_frac > Memory.GPU_CACHE_CLEAR_THRESHOLD_PCT / 100.0
     except Exception:
         return True  # Clear on error (safe default)
+
+
+def project_out_protected(
+    directions: Tensor, protected_basis: Tensor
+) -> tuple[Tensor, Tensor]:
+    """Remove the protected subspace from unit directions, layer by layer.
+
+    Args:
+        directions: Shape (n_layers, hidden_dim) or
+            (n_layers, n_components, hidden_dim)
+        protected_basis: Orthonormal rows per layer, shape
+            (n_layers, n_basis, hidden_dim). All-zero rows are ignored. A layer
+            with non-finite rows could not be measured, so its directions become
+            zero.
+
+    Returns:
+        Tuple of (projected, retained):
+            - projected: Same shape as directions, renormalized. A direction that
+              lies inside the protected span becomes zero, so ablating with it
+              leaves that layer unchanged.
+            - retained: Fraction of each direction's norm outside the span,
+              shape directions.shape[:-1]
+    """
+    single = directions.dim() == 2
+    original = directions.unsqueeze(1) if single else directions
+    basis = protected_basis.to(device=original.device, dtype=torch.float32)
+    unmeasured = ~torch.isfinite(basis).all(dim=(1, 2))
+    basis = torch.where(unmeasured[:, None, None], 0.0, basis)
+
+    def remove(vectors: Tensor) -> Tensor:
+        return vectors - (vectors @ basis.transpose(1, 2)) @ basis
+
+    unit = F.normalize(original.float(), p=2, dim=2)
+    remainder = remove(unit)
+    retained = remainder.norm(dim=2)
+    retained = torch.where(unmeasured[:, None], 0.0, retained)
+
+    # Renormalizing a small remainder amplifies rounding error, so project twice.
+    projected = F.normalize(remove(F.normalize(remainder, p=2, dim=2)), p=2, dim=2)
+    projected = torch.where(
+        (retained < MIN_UNPROTECTED_FRACTION).unsqueeze(2),
+        torch.zeros_like(projected),
+        projected,
+    ).to(directions.dtype)
+
+    if single:
+        return projected.squeeze(1), retained.squeeze(1)
+    return projected, retained
+
+
+def restore_protected(matrix: Tensor, protected_rows: Tensor, original: Tensor) -> None:
+    """Undo, in place, what an edit changed inside the protected span.
+
+    Args:
+        matrix: Edited weights whose first matrix dimension is the residual stream
+        protected_rows: Orthonormal rows of shape (n_basis, hidden_dim)
+        original: protected_rows @ weights, computed before the edit
+    """
+    drift = original - protected_rows @ matrix.float()
+    matrix.add_((protected_rows.T @ drift).to(matrix.dtype))
+
+
+def get_moe_block(layer: Any) -> Any | None:
+    """Get the module that holds the experts of a layer, or None if it has none."""
+    # Granite uses block_sparse_moe. In Gemma 4, the layer itself holds the experts,
+    # next to a dense MLP.
+    for block in (
+        getattr(layer, "mlp", None),
+        getattr(layer, "block_sparse_moe", None),
+        layer,
+    ):
+        if getattr(block, "experts", None) is not None:
+            return block
+    return None
+
+
+def get_router(layer: Any) -> Any | None:
+    """Get the module that selects the experts of a layer, or None if it has none."""
+    block = get_moe_block(layer)
+    for name in ("gate", "router"):
+        router = getattr(block, name, None)
+        if router is not None:
+            return router
+    return None
+
+
+def get_selected_experts(router_output: Any) -> Tensor:
+    """Get the indices of the selected experts from the output of a router.
+
+    Transformers returns (logits, scores, indices), and DeepSeek's own code returns
+    (indices, weights, ...). The indices are the only tensor of integers.
+    """
+    for name in ("router_indices", "topk_indices"):
+        if hasattr(router_output, name):
+            return getattr(router_output, name)
+    if isinstance(router_output, tuple):
+        for item in router_output:
+            if torch.is_tensor(item) and not item.is_floating_point():
+                return item
+    raise ValueError(f"No expert indices in router output: {type(router_output)}")
+
+
+def get_expert_matrices(layer: Any) -> list[Tensor]:
+    """Get the down-projection of each routed expert, or [] if there are none.
+
+    Every matrix has the shape (hidden_dim, intermediate_dim) and shares memory with
+    the model, so it can be edited in place.
+    """
+    experts = getattr(get_moe_block(layer), "experts", None)
+    stacked = getattr(experts, "down_proj", None)
+    if torch.is_tensor(stacked):
+        # Transformers keeps all experts in one tensor. gpt-oss stores each matrix
+        # transposed. Its hidden and intermediate sizes are equal, so only the shape
+        # of the other projection shows that.
+        gate_up = getattr(experts, "gate_up_proj", None)
+        if torch.is_tensor(gate_up) and gate_up.shape[1] == stacked.shape[2]:
+            stacked = stacked.mT
+        return [stacked[i] for i in range(len(stacked))]
+    try:
+        return [expert.down_proj.weight for expert in experts]
+    except (AttributeError, TypeError):
+        return []
+
+
+def get_shared_expert_matrices(layer: Any) -> list[Tensor]:
+    """Get the down-projections of the experts that every token uses.
+
+    The layout is the same as in get_expert_matrices().
+    """
+    block = get_moe_block(layer)
+    candidates = [
+        getattr(getattr(block, name, None), "down_proj", None)
+        for name in ("shared_experts", "shared_expert", "shared_mlp")
+    ]
+    # Granite has it next to the routed experts, not inside the same module.
+    candidates.append(
+        getattr(getattr(layer, "shared_mlp", None), "output_linear", None)
+    )
+    for candidate in candidates:
+        if torch.is_tensor(candidate):  # Inkling keeps them in one tensor.
+            return [candidate[i] for i in range(len(candidate))]
+        weight = getattr(candidate, "weight", None)
+        if torch.is_tensor(weight):
+            return [weight]
+    return []
+
+
+class ForcedTokens(LogitsProcessor):
+    """Makes greedy generation follow given tokens instead of the model's choice.
+
+    Args:
+        tokens: Shape (n_prompts, n_tokens), one column per generation step
+    """
+
+    def __init__(self, tokens: Tensor) -> None:
+        self.tokens = tokens
+        self.step = 0
+
+    def __call__(self, input_ids: Tensor, scores: Tensor) -> Tensor:
+        forced = self.tokens[:, self.step].unsqueeze(1).to(scores.device)
+        self.step += 1
+        return torch.full_like(scores, -torch.inf).scatter(1, forced, 0.0)
 
 
 @dataclass
@@ -433,6 +598,11 @@ class ConceptConeExtractor:
         return assignments
 
 
+# Increase this whenever circuit discovery finds other heads for the same model,
+# so that old cache files are not used.
+CIRCUIT_CACHE_VERSION = 2
+
+
 @dataclass
 class RefusalCircuit:
     """A specific attention head identified as mediating refusal.
@@ -712,6 +882,10 @@ class PCAExtractionResult:
 
 
 class Model:
+    # Per-layer basis from build_protected_basis(), shape
+    # (n_layers + 1, n_basis, hidden_dim). Every ablation method must preserve it.
+    protected_basis: Tensor | None = None
+
     def __init__(self, settings: Settings):
         self.settings = settings
 
@@ -731,7 +905,7 @@ class Model:
             )
             logger.debug("Tokenizer loaded successfully", model=settings.model)
         except RepositoryNotFoundError as error:
-            logger.error("Tokenizer not found", model=settings.model, error=str(error))
+            logger.error("Tokenizer for %s not found: %s", settings.model, error)
             print(f"[red]Tokenizer Not Found: {settings.model}[/]")
             print("[yellow]Solutions:[/]")
             print(f"  1. Check model name spelling: {settings.model}")
@@ -741,18 +915,16 @@ class Model:
                 f"Check model name or search: https://huggingface.co/models"
             ) from error
         except GatedRepoError as error:
-            logger.error("Model requires authentication", model=settings.model)
+            logger.error("Model %s requires authentication", settings.model)
             print(f"[red]Authentication Required: {settings.model}[/]")
-            print("[yellow]Run: huggingface-cli login[/]")
+            print("[yellow]Run: hf auth login[/]")
             raise ModelLoadError(
                 f"Model '{settings.model}' requires authentication. "
-                f"Run 'huggingface-cli login' first."
+                f"Run 'hf auth login' first."
             ) from error
         except (ConnectionError, Timeout) as error:
             logger.error(
-                "Network error loading tokenizer",
-                model=settings.model,
-                error=str(error),
+                "Network error loading tokenizer for %s: %s", settings.model, error
             )
             print("[red]Network Error: Cannot download tokenizer[/]")
             print("[yellow]Check internet connection and try again[/]")
@@ -764,7 +936,10 @@ class Model:
         # Fallback for tokenizers that don't declare a special pad token.
         if self.tokenizer.pad_token is None:
             self.tokenizer.pad_token = self.tokenizer.eos_token
-            self.tokenizer.padding_side = "left"
+
+        # Prompts must end at the last position. With right padding, shorter prompts
+        # in a batch end in pad tokens, and residuals and generated text follow those.
+        self.tokenizer.padding_side = "left"
 
         self.model = None
 
@@ -788,7 +963,7 @@ class Model:
                 # (https://github.com/meta-llama/llama/issues/380).
                 self.generate(["Test"], max_new_tokens=1)
             except RepositoryNotFoundError as error:
-                logger.error("Model repository not found", model=settings.model)
+                logger.error("Model repository %s not found", settings.model)
                 # Model not found on HuggingFace Hub
                 print()
                 print(f"[red]Model Not Found: {settings.model}[/]")
@@ -805,12 +980,12 @@ class Model:
                 print()
                 print(f"[red]Authentication Required: {settings.model}[/]")
                 print("[yellow]Solutions:[/]")
-                print("  1. Login with: huggingface-cli login")
+                print("  1. Login with: hf auth login")
                 print("  2. Or set HF_TOKEN environment variable")
                 print("  3. Accept model terms on HuggingFace Hub if required")
                 raise ModelLoadError(
                     f"Model '{settings.model}' is gated and requires authentication. "
-                    f"Run 'huggingface-cli login' or set HF_TOKEN environment variable."
+                    f"Run 'hf auth login' or set HF_TOKEN environment variable."
                 ) from error
             except (ConnectionError, Timeout) as error:
                 # Network error during model download
@@ -909,13 +1084,14 @@ class Model:
         is_moe_hybrid = False
         moe_layer_idx = None
         moe_config = None
-        for check_idx in range(min(3, len(self.get_layers()))):
+        for check_idx in range(len(self.get_layers())):
+            # Raises an error if the layer has experts that cannot be reached, so
+            # do not stop at the first MoE layer.
             matrices = self.get_layer_matrices(check_idx)
-            if matrices.get("mlp.down_proj") and len(matrices["mlp.down_proj"]) > 1:
+            if not is_moe_hybrid and len(matrices.get("mlp.down_proj", [])) > 1:
                 is_moe_hybrid = True
                 moe_layer_idx = check_idx
                 moe_config = self.get_moe_config(check_idx)
-                break
 
         if is_moe_hybrid:
             if moe_config:
@@ -934,9 +1110,8 @@ class Model:
             if is_moe_hybrid and component == "mlp.down_proj":
                 # Show MoE-specific info
                 dense_count = len(self.get_layer_matrices(0).get("mlp.down_proj", []))
-                has_shared = hasattr(
-                    self.get_layers()[moe_layer_idx].mlp, "shared_experts"
-                ) or hasattr(self.get_layers()[moe_layer_idx].mlp, "shared_expert")
+                moe_layer = self.get_layers()[moe_layer_idx]
+                has_shared = bool(get_shared_expert_matrices(moe_layer))
                 shared_info = " + shared_experts" if has_shared else ""
                 print(
                     f"  * [bold]{component}[/]: MoE - "
@@ -1072,8 +1247,8 @@ class Model:
 
                 # Add gate weight caching for MoE models
                 layer = self.get_layers()[layer_idx]
-                if hasattr(layer.mlp, "gate"):
-                    gate = layer.mlp.gate
+                gate = get_router(layer)
+                if gate is not None:
                     if hasattr(gate, "weight"):
                         try:
                             cache[layer_idx]["gate.weight"] = [
@@ -1235,7 +1410,11 @@ class Model:
 
                         self._restore_gate_weights(layer_idx, cached_layer)
         else:
-            # Fallback: Reload from disk when caching disabled
+            # Fallback: Reload from disk when caching disabled. Release the old model
+            # first, because two may not fit in memory.
+            self.model = None
+            self._cached_layers = None
+            empty_cache()
             self.model = AutoModelForCausalLM.from_pretrained(
                 self.settings.model,
                 torch_dtype=self.loaded_dtype,
@@ -1243,19 +1422,27 @@ class Model:
                 trust_remote_code=True,
             )
             # Invalidate caches on full model reload
-            self._cached_layers = None
             self._tokenized_cache.clear()
             self._reload_validated = False
+
+    def switch_model(self, name: str) -> None:
+        """Replace the weights with those of another model. The tokenizer stays.
+
+        Args:
+            name: Model ID or path
+        """
+        self.settings.model = name
+        # The cache holds the weights of the first model.
+        self.layer_weights_cache = None
+        self.reload_model()
 
     def _restore_gate_weights(
         self, layer_idx: int, cached_layer: dict[str, list[Tensor]]
     ) -> None:
         """Restore MoE gate weights from cache for a single layer."""
-        layer = self.get_layers()[layer_idx]
-        if not hasattr(layer.mlp, "gate"):
+        gate = get_router(self.get_layers()[layer_idx])
+        if gate is None:
             return
-
-        gate = layer.mlp.gate
 
         if (
             "gate.weight" in cached_layer
@@ -1392,36 +1579,17 @@ class Model:
         except (AttributeError, TypeError):
             pass  # Expected for MoE models
 
-        # Some MoE models (e.g. Qwen3).
-        try:
-            for expert in layer.mlp.experts:
-                if try_add("mlp.down_proj", expert.down_proj.weight):
-                    mlp_found = True
-        except (AttributeError, TypeError):
-            pass  # Not this architecture
+        # Routed experts of most MoE models, including gpt-oss.
+        experts_found = False
+        for matrix in get_expert_matrices(layer):
+            if try_add("mlp.down_proj", matrix):
+                mlp_found = experts_found = True
 
         # Phi-3.5-MoE (and possibly others).
         try:
             for expert in layer.block_sparse_moe.experts:
                 if try_add("mlp.down_proj", expert.w2.weight):
-                    mlp_found = True
-        except (AttributeError, TypeError):
-            pass  # Not this architecture
-
-        # gpt-oss MoE.
-        try:
-            # The implementation of gpt-oss in Transformers differs from many other MoE models
-            # in that it stores the down-projections for all experts in a single 3D tensor,
-            # but thanks to PyTorch's broadcasting magic, it all just works anyway.
-            if try_add("mlp.down_proj", layer.mlp.experts.down_proj):
-                mlp_found = True
-        except (AttributeError, TypeError):
-            pass  # Not this architecture
-
-        # Granite MoE Hybrid - attention layers with shared_mlp.
-        try:
-            if try_add("mlp.down_proj", layer.shared_mlp.output_linear.weight):
-                mlp_found = True
+                    mlp_found = experts_found = True
         except (AttributeError, TypeError):
             pass  # Not this architecture
 
@@ -1429,40 +1597,27 @@ class Model:
         try:
             for expert in layer.moe.experts:
                 if try_add("mlp.down_proj", expert.output_linear.weight):
-                    mlp_found = True
+                    mlp_found = experts_found = True
         except (AttributeError, TypeError):
             pass  # Not this architecture
 
-        # DeepSeekV3/Moonlight/Qwen3-Coder-Next shared experts (always active for every token).
-        # These are critical for MoE abliteration since they process ALL tokens.
-        # Try both shared_experts (DeepSeek/Moonlight) and shared_expert (Qwen3-Coder-Next)
-        if self.settings.use_moe_shared_experts:
-            shared = None
-            try:
-                shared = layer.mlp.shared_experts
-            except (AttributeError, TypeError):
-                pass
-            if shared is None:
-                try:
-                    shared = layer.mlp.shared_expert
-                except (AttributeError, TypeError):
-                    pass
-            if shared is not None:
-                try:
-                    if try_add("mlp.down_proj", shared.down_proj.weight):
-                        mlp_found = True
-                except (AttributeError, TypeError) as e:
-                    # Log but don't fail - shared experts are optional enhancement
-                    record_suppressed_error(
-                        error=e,
-                        context="get_layer_matrices_shared_experts",
-                        module="model",
-                        severity="info",
-                        details={
-                            "layer_index": layer_index,
-                            "reason": "Shared experts found but no down_proj attribute",
-                        },
-                    )
+        # Editing only a part of the MLP would leave the direction in the output.
+        shared_experts = get_shared_expert_matrices(layer)
+        names = {name.split(".")[-1] for name, _ in layer.named_modules()}
+        if (not experts_found and "experts" in names) or (
+            not shared_experts and names & {"shared_experts", "shared_expert"}
+        ):
+            raise ModelInferenceError(
+                f"Cannot access the expert weights at layer {layer_index}. "
+                f"Model architecture may be unsupported."
+            )
+
+        # Shared experts are critical for MoE abliteration since they process ALL
+        # tokens. In dense Granite layers, the same module is the only MLP.
+        if self.settings.use_moe_shared_experts or not experts_found:
+            for matrix in shared_experts:
+                if try_add("mlp.down_proj", matrix):
+                    mlp_found = True
 
         # We need at least one MLP down-projection.
         if (
@@ -1669,8 +1824,19 @@ class Model:
             layer_modified = False
 
             # Compute per-layer projector once per layer (outside component loop)
-            if global_projector is not None:
+            if global_projector is not None and self.protected_basis is None:
                 projector = global_projector
+            elif refusal_direction is not None:
+                # One direction edits every layer, so it has to be made orthogonal
+                # to the protected basis of each layer separately.
+                layer_direction, _ = project_out_protected(
+                    refusal_direction.unsqueeze(0),
+                    self.protected_basis[layer_index + 1].unsqueeze(0),
+                )
+                projector = torch.outer(layer_direction[0], layer_direction[0]).to(
+                    self.model.dtype
+                )
+                device_projectors_cache.clear()
             else:
                 # Per-layer direction: compute projector for this layer
                 # The index must be shifted by 1 because the first element
@@ -1758,6 +1924,7 @@ class Model:
                                 mpoa_norm_mode,
                                 mpoa_min_scale,
                                 mpoa_max_scale,
+                                self._get_protected_rows(layer_index, matrix.device),
                             )
                         else:
                             # Standard abliteration: in-place subtraction
@@ -1839,10 +2006,11 @@ class Model:
         # Log summary
         if stats["errors_suppressed"] > 0:
             logger.warning(
-                "Abliteration completed with errors",
-                layers_processed=stats["layers_processed"],
-                matrices_modified=stats["matrices_modified"],
-                errors_suppressed=stats["errors_suppressed"],
+                "Abliteration completed with errors: "
+                "layers_processed=%d, matrices_modified=%d, errors_suppressed=%d",
+                stats["layers_processed"],
+                stats["matrices_modified"],
+                stats["errors_suppressed"],
             )
         else:
             logger.info(
@@ -1853,6 +2021,22 @@ class Model:
 
         return stats
 
+    def _get_protected_rows(
+        self, layer_index: int, device: torch.device
+    ) -> Tensor | None:
+        """Get the protected basis of a layer, shape (n_basis, hidden_dim).
+
+        Returns None if there is nothing to protect, or if the layer could not be
+        measured. Directions of unmeasured layers are zero, so they are not edited.
+        """
+        if self.protected_basis is None:
+            return None
+        # Index 0 is the embeddings, so shift by 1.
+        rows = self.protected_basis[layer_index + 1]
+        if not torch.isfinite(rows).all():
+            return None
+        return rows.to(device=device, dtype=torch.float32)
+
     def _apply_mpoa_projection(
         self,
         matrix: Tensor,
@@ -1861,6 +2045,7 @@ class Model:
         norm_mode: str = "row",
         min_scale: float = 0.5,
         max_scale: float = 2.0,
+        protected_rows: Tensor | None = None,
     ) -> None:
         """Apply MPOA (Norm-Preserving Biprojected Abliteration) to a weight matrix.
 
@@ -1886,7 +2071,13 @@ class Model:
                        Prevents capability damage from over-aggressive ablation
             max_scale: Maximum scaling factor to prevent extreme inflation (default 2.0)
                        Prevents instability from over-aggressive norm restoration
+            protected_rows: Orthonormal rows, shape (n_basis, hidden_dim), whose
+                component of the matrix is restored after rescaling. Rescaling
+                mixes the protected span with the rest of the matrix.
         """
+        if protected_rows is not None:
+            protected_component = protected_rows @ matrix.float()
+
         # Step 1: Store original norms based on mode
         if norm_mode == "row":
             # Preserve each output neuron's magnitude
@@ -1943,6 +2134,10 @@ class Model:
                 matrix.mul_(scaling)
             # If original_norm is near-zero, matrix was already near-zero - no scaling needed
             # If new_norm is near-zero but original wasn't, something went wrong - skip scaling to avoid instability
+
+        # Step 4: Undo what rescaling changed inside the protected span
+        if protected_rows is not None:
+            restore_protected(matrix, protected_rows, protected_component)
 
     def get_chat(self, prompt: str) -> list[dict[str, str]]:
         return [
@@ -2261,39 +2456,105 @@ class Model:
 
     # We work with logprobs rather than probabilities for numerical stability
     # when computing the KL divergence.
-    def get_logprobs(self, prompts: list[str], n_tokens: int = 1) -> Tensor:
+    def get_greedy_tokens_batched(
+        self, prompts: list[str], n_tokens: int
+    ) -> tuple[Tensor, Tensor]:
+        """Generate the model's own continuation of each prompt.
+
+        Args:
+            prompts: List of prompts to process
+            n_tokens: Number of tokens to generate
+
+        Returns:
+            Tuple of (tokens, valid), both of shape (n_prompts, n_tokens) on the CPU.
+            valid is False after the token that ends a response.
+        """
+        batches = []
+        for batch in batchify(prompts, self.settings.batch_size):
+            inputs, outputs = self.generate_cached(batch, max_new_tokens=n_tokens)
+            tokens = outputs[:, inputs["input_ids"].shape[1] :].cpu()
+            # Generation stops early if every response in the batch has ended.
+            batches.append(
+                F.pad(
+                    tokens,
+                    (0, n_tokens - tokens.shape[1]),
+                    value=self.tokenizer.eos_token_id,
+                )
+            )
+        tokens = torch.cat(batches, dim=0)
+
+        # May be None, a single ID or a list of IDs.
+        end_ids = self.model.generation_config.eos_token_id
+        if end_ids is None:
+            return tokens, torch.ones_like(tokens, dtype=torch.bool)
+        is_end = torch.isin(tokens, torch.tensor(end_ids))
+        n_ended_before = is_end.cumsum(dim=1) - is_end.long()
+        return tokens, n_ended_before == 0
+
+    def get_logprobs(
+        self,
+        prompts: list[str],
+        n_tokens: int = 1,
+        forced_tokens: Tensor | None = None,
+    ) -> Tensor:
         """Get log probabilities for first n_tokens.
 
         Args:
             prompts: List of prompts to process
             n_tokens: Number of tokens to generate (default 1 for backward compatibility)
+            forced_tokens: Continuation to follow, shape (n_prompts, n_tokens).
+                Without it, the model follows its own greedy choices, so results
+                of different models are only comparable for the first token.
 
         Returns:
             Tensor of shape (n_prompts, vocab_size) if n_tokens=1,
             or (n_prompts, n_tokens, vocab_size) if n_tokens>1
         """
+        kwargs: dict[str, Any] = {}
+        if forced_tokens is not None:
+            kwargs["logits_processor"] = LogitsProcessorList(
+                [ForcedTokens(forced_tokens)]
+            )
+            # Follow all forced tokens, even if one of them ends a response of
+            # this model.
+            kwargs["eos_token_id"] = None
+
+        # Use logits rather than scores. Scores include changes made by logits
+        # processors, such as forced tokens and repetition penalties.
         _, outputs = self.generate_cached(
             prompts,
             max_new_tokens=n_tokens,
-            output_scores=True,
+            output_logits=True,
             return_dict_in_generate=True,
+            **kwargs,
         )
 
         if n_tokens == 1:
             # Original behavior: return shape (prompt, vocab_size)
-            logits = outputs.scores[0]
+            logits = outputs.logits[0]
             return F.log_softmax(logits, dim=-1)
         else:
             # Multi-token: return shape (prompt, n_tokens, vocab_size)
-            # outputs.scores is a tuple of (n_prompts, vocab_size) tensors
-            logits = torch.stack(outputs.scores, dim=1)
+            # outputs.logits is a tuple of (n_prompts, vocab_size) tensors
+            logits = torch.stack(outputs.logits, dim=1)
             return F.log_softmax(logits, dim=-1)
 
-    def get_logprobs_batched(self, prompts: list[str], n_tokens: int = 1) -> Tensor:
+    def get_logprobs_batched(
+        self,
+        prompts: list[str],
+        n_tokens: int = 1,
+        forced_tokens: Tensor | None = None,
+    ) -> Tensor:
         logprobs = []
+        batch_size = self.settings.batch_size
 
-        for batch in batchify(prompts, self.settings.batch_size):
-            batch_logprobs = self.get_logprobs(batch, n_tokens=n_tokens)
+        for i, batch in enumerate(batchify(prompts, batch_size)):
+            batch_tokens = None
+            if forced_tokens is not None:
+                batch_tokens = forced_tokens[i * batch_size : (i + 1) * batch_size]
+            batch_logprobs = self.get_logprobs(
+                batch, n_tokens=n_tokens, forced_tokens=batch_tokens
+            )
 
             # Handle variable-length generation when n_tokens > 1
             # Some batches may generate fewer tokens due to EOS
@@ -2547,9 +2808,9 @@ class Model:
 
             except Exception as e:
                 logger.warning(
-                    "Sacred direction extraction failed for layer",
-                    layer=layer_idx,
-                    error=str(e),
+                    "Sacred direction extraction failed for layer %d: %s",
+                    layer_idx,
+                    e,
                 )
                 # Use mean difference as fallback
                 mean_diff = capability_residuals[:, layer_idx, :].mean(
@@ -2775,9 +3036,18 @@ class Model:
 
             # Compute raw difference BEFORE normalization for magnitude check
             raw_difference = bad_residuals.mean(dim=0) - good_residuals.mean(dim=0)
+            magnitudes = raw_difference.norm(dim=1)
 
-            # Check magnitude BEFORE normalization (FIX for original bug)
-            direction_magnitude = raw_difference.norm(dim=1).mean().item()
+            # Now normalize for abliteration
+            refusal_directions = F.normalize(raw_difference, p=2, dim=1)
+            if self.protected_basis is not None:
+                refusal_directions, retained = project_out_protected(
+                    refusal_directions, self.protected_basis
+                )
+                # Only the part outside the protected span is ablated.
+                magnitudes = magnitudes * retained
+
+            direction_magnitude = magnitudes.mean().item()
             print(f"    * Direction magnitude (pre-norm): {direction_magnitude:.4f}")
 
             if direction_magnitude < min_direction_magnitude:
@@ -2785,9 +3055,6 @@ class Model:
                     f"    * Below threshold ({min_direction_magnitude}), stopping iteration"
                 )
                 break
-
-            # Now normalize for abliteration
-            refusal_directions = F.normalize(raw_difference, p=2, dim=1)
 
             # Ablate this round's directions (per-layer mode)
             try:
@@ -2863,9 +3130,10 @@ class Model:
         # Log summary
         if aggregated_stats["errors_suppressed"] > 0:
             logger.warning(
-                "Iterative ablation completed with errors",
-                rounds_completed=aggregated_stats["rounds_completed"],
-                errors_suppressed=aggregated_stats["errors_suppressed"],
+                "Iterative ablation completed with errors: "
+                "rounds_completed=%d, errors_suppressed=%d",
+                aggregated_stats["rounds_completed"],
+                aggregated_stats["errors_suppressed"],
             )
         else:
             logger.info(
@@ -2983,10 +3251,11 @@ class Model:
         # Log summary
         if stats["errors_suppressed"] > 0:
             logger.warning(
-                "Multi-direction ablation completed with errors",
-                directions_processed=stats["directions_processed"],
-                directions_skipped=stats["directions_skipped"],
-                errors_suppressed=stats["errors_suppressed"],
+                "Multi-direction ablation completed with errors: "
+                "directions_processed=%d, directions_skipped=%d, errors_suppressed=%d",
+                stats["directions_processed"],
+                stats["directions_skipped"],
+                stats["errors_suppressed"],
             )
         else:
             logger.info(
@@ -3513,10 +3782,10 @@ class Model:
             # If mean projection is near zero, refusal direction may be weak
             calibration_factor = 1.0
             logger.warning(
-                "Activation calibration fallback triggered",
-                mean_projection=stats.mean_projection,
-                reason="Mean projection near zero, refusal direction may be weak",
-                calibration_factor=calibration_factor,
+                "Activation calibration fallback triggered: mean projection %.6f is "
+                "near zero, using factor %.1f",
+                stats.mean_projection,
+                calibration_factor,
             )
             print(
                 f"[yellow]  * Warning: Weak refusal activation (mean={stats.mean_projection:.6f}), "
@@ -3789,9 +4058,10 @@ class Model:
         # Log summary
         if stats["errors_suppressed"] > 0:
             logger.warning(
-                "Concept cone ablation completed with errors",
-                cones_processed=stats["cones_processed"],
-                errors_suppressed=stats["errors_suppressed"],
+                "Concept cone ablation completed with errors: "
+                "cones_processed=%d, errors_suppressed=%d",
+                stats["cones_processed"],
+                stats["errors_suppressed"],
             )
         else:
             logger.info(
@@ -3922,7 +4192,7 @@ class Model:
             refusal_directions: Refusal directions to remove
                 Shape: (n_layers, hidden_dim) or (n_layers, n_components, hidden_dim)
             compliance_direction: Compliance direction to add
-                Shape: (n_layers, hidden_dim)
+                Shape: (n_layers + 1, hidden_dim), index 0 is the embeddings
             parameters: Abliteration parameters per component
             removal_strength: Multiplier for refusal direction removal (default 1.0)
             addition_strength: Multiplier for compliance direction addition (default 0.3)
@@ -4052,8 +4322,9 @@ class Model:
                 try:
                     layer = self.get_layers()[layer_idx]
 
-                    # Get layer-specific compliance direction
-                    compliance_dir = compliance_direction[layer_idx]
+                    # Get layer-specific compliance direction. As in abliterate(),
+                    # index 0 is the embeddings, so shift by 1.
+                    compliance_dir = compliance_direction[layer_idx + 1]
 
                     # Check for NaN/Inf
                     if (
@@ -4136,11 +4407,12 @@ class Model:
         # Log summary
         if stats["errors_suppressed"] > 0:
             logger.warning(
-                "CAA ablation completed with errors",
-                caa_applied=caa_applied,
-                removal_matrices_modified=stats["removal_matrices_modified"],
-                addition_layers_processed=stats["addition_layers_processed"],
-                errors_suppressed=stats["errors_suppressed"],
+                "CAA ablation completed with errors: "
+                "caa_applied=%d, removal_matrices_modified=%d, addition_layers_processed=%d, errors_suppressed=%d",
+                caa_applied,
+                stats["removal_matrices_modified"],
+                stats["addition_layers_processed"],
+                stats["errors_suppressed"],
             )
         else:
             logger.info(
@@ -4284,7 +4556,8 @@ class Model:
             head_dim = hidden_dim // n_heads
 
             # Get refusal direction for this layer
-            direction = refusal_directions[layer_idx].to(o_proj.device)
+            # Index 0 is the embeddings, so shift by 1.
+            direction = refusal_directions[layer_idx + 1].to(o_proj.device)
 
             for head_idx in range(n_heads):
                 start_idx = head_idx * head_dim
@@ -4443,7 +4716,12 @@ class Model:
                 continue
 
             # Get refusal direction for this layer
-            direction = refusal_directions[circuit.layer_idx].to(o_proj.device)
+            # Index 0 is the embeddings, so shift by 1.
+            direction = refusal_directions[circuit.layer_idx + 1].to(o_proj.device)
+
+            protected_rows = self._get_protected_rows(circuit.layer_idx, o_proj.device)
+            if protected_rows is not None:
+                protected_component = protected_rows @ o_proj.data.float()
 
             # Compute effective ablation strength
             strength = ablation_strength * circuit.importance
@@ -4506,6 +4784,10 @@ class Model:
                     projector @ head_weights
                 )
 
+            # A head-sized slice of a protected direction is not itself protected.
+            if protected_rows is not None:
+                restore_protected(o_proj.data, protected_rows, protected_component)
+
             circuits_ablated += 1
 
         # Clean up
@@ -4544,6 +4826,7 @@ class Model:
         from pathlib import Path
 
         cache_data = {
+            "version": CIRCUIT_CACHE_VERSION,
             "model": self.settings.model,
             "circuits": [
                 {
@@ -4663,6 +4946,16 @@ class Model:
                 )
                 return None
 
+            if cache_data.get("version") != CIRCUIT_CACHE_VERSION:
+                logger.warning(
+                    f"Circuit cache {cache_path} is from another version of bruno"
+                )
+                print(
+                    "[yellow]Warning: Circuit cache is from another version of "
+                    "bruno. Ignoring cache.[/yellow]"
+                )
+                return None
+
             circuits = [
                 RefusalCircuit(
                     layer_idx=c["layer_idx"],
@@ -4746,63 +5039,62 @@ class Model:
     def is_moe_model(self) -> bool:
         """Check if the model uses Mixture of Experts architecture.
 
-        Detects MoE by checking for expert modules in the first few layers.
+        Detects MoE by checking for expert modules in any layer. The first layers of
+        some models are dense.
 
         Returns:
             True if model has MoE layers, False otherwise
         """
-        # Check first 3 layers (layer 0 might be dense in hybrid models like Moonlight)
-        for layer_idx in range(min(3, len(self.get_layers()))):
-            layer = self.get_layers()[layer_idx]
-            # Check for various MoE patterns
-            if (
-                hasattr(layer.mlp, "experts")
-                or hasattr(layer.mlp, "shared_experts")
-                or hasattr(layer.mlp, "shared_expert")
-            ):
-                return True
-            if hasattr(layer, "block_sparse_moe"):
-                return True
-            if hasattr(layer, "moe"):
-                return True
-        return False
+        return any(
+            get_moe_block(layer) is not None or hasattr(layer, "moe")
+            for layer in self.get_layers()
+        )
 
-    def get_moe_config(self, layer_idx: int = 1) -> tuple[int, int] | None:
+    def get_moe_config(self, layer_idx: int | None = None) -> tuple[int, int] | None:
         """Get MoE configuration (n_experts, top_k) from a layer.
 
         Args:
-            layer_idx: Which layer to check (default 1 since layer 0 may be dense)
+            layer_idx: Which layer to check (default: the first layer with experts)
 
         Returns:
             Tuple of (n_routed_experts, top_k) or None if not MoE
         """
+        if layer_idx is None:
+            configs = (self.get_moe_config(i) for i in range(len(self.get_layers())))
+            return next((config for config in configs if config is not None), None)
+
         if layer_idx >= len(self.get_layers()):
             return None
 
         layer = self.get_layers()[layer_idx]
 
         # DeepSeekV3/Moonlight/Qwen3-Coder-Next pattern (gate with attributes)
-        if hasattr(layer.mlp, "gate"):
-            gate = layer.mlp.gate
+        gate = get_router(layer)
+        if gate is not None:
             n_experts = getattr(gate, "n_routed_experts", None) or getattr(
                 gate, "num_experts", None
             )
             top_k = getattr(gate, "top_k", None) or getattr(
                 gate, "num_experts_per_tok", None
             )
+            # Gemma 4 keeps both numbers in the configuration.
+            config = getattr(gate, "config", None)
+            n_experts = n_experts or getattr(config, "num_experts", None)
+            top_k = top_k or getattr(config, "top_k_experts", None)
             if n_experts is not None and top_k is not None:
                 return (n_experts, top_k)
 
         # Mixtral/general pattern (iterable experts)
-        if hasattr(layer.mlp, "experts"):
+        block = get_moe_block(layer)
+        if block is not None:
             try:
-                n_experts = len(layer.mlp.experts)
+                n_experts = len(block.experts)
             except TypeError:
                 # Non-iterable experts (3D parameter storage) - check config
-                n_experts = getattr(layer.mlp, "num_experts", None)
+                n_experts = getattr(block, "num_experts", None)
                 if n_experts is None:
                     return None
-            top_k = getattr(layer.mlp, "num_experts_per_tok", 2)
+            top_k = getattr(block, "num_experts_per_tok", 2)
             return (n_experts, top_k)
 
         return None
@@ -4856,9 +5148,11 @@ class Model:
         n_experts, top_k = moe_config
         num_layers = len(self.get_layers())
 
-        # Initialize counts
+        # Initialize counts. Dense layers have no router and are left out.
         layer_expert_counts: dict[int, dict[int, int]] = {
-            i: {j: 0 for j in range(n_experts)} for i in range(num_layers)
+            i: {j: 0 for j in range(n_experts)}
+            for i in range(num_layers)
+            if get_router(self.get_layers()[i]) is not None
         }
 
         # Storage for captured activations
@@ -4866,40 +5160,13 @@ class Model:
         hook_errors: list[dict] = []
 
         def make_hook(layer_idx: int):
-            """Create a forward hook for capturing expert indices.
-
-            NOTE: Hook output format assumption:
-            This assumes the MoE gate returns a tuple where output[0] contains
-            the selected expert indices tensor of shape (batch, seq_len, top_k).
-
-            Known compatible architectures:
-            - DeepSeekV3 / Moonlight: Returns (topk_idx, topk_weight, aux_loss)
-            - Mixtral-style: May use different format - not yet tested
-            - Phi-3.5-MoE: May use different format - not yet tested
-
-            If your MoE model uses a different gate output format, this hook
-            may silently fail to capture activations.
-            """
+            """Create a forward hook for capturing expert indices."""
 
             def hook(module, input, output):
                 try:
-                    # DeepSeekV3 MoEGate returns (topk_idx, topk_weight, aux_loss)
-                    # or similar tuple with expert indices
-                    if isinstance(output, tuple) and len(output) >= 2:
-                        topk_idx = output[0]  # Shape: (batch, seq_len, top_k)
-                        if topk_idx is not None and torch.is_tensor(topk_idx):
-                            captured_indices.append((layer_idx, topk_idx.detach()))
-                    else:
-                        # Track unexpected output format
-                        hook_errors.append(
-                            {
-                                "layer_idx": layer_idx,
-                                "output_type": type(output).__name__,
-                                "output_len": len(output)
-                                if isinstance(output, tuple)
-                                else "N/A",
-                            }
-                        )
+                    captured_indices.append(
+                        (layer_idx, get_selected_experts(output).detach())
+                    )
                 except Exception as e:
                     hook_errors.append(
                         {
@@ -4913,11 +5180,11 @@ class Model:
         # Register hooks on all MoE gates
         hooks = []
         hooks_registered = 0
-        for layer_idx in range(num_layers):
-            layer = self.get_layers()[layer_idx]
-            if hasattr(layer.mlp, "gate"):
+        for layer_idx in layer_expert_counts:
+            router = get_router(self.get_layers()[layer_idx])
+            if router is not None:
                 try:
-                    hook = layer.mlp.gate.register_forward_hook(make_hook(layer_idx))
+                    hook = router.register_forward_hook(make_hook(layer_idx))
                     hooks.append(hook)
                     hooks_registered += 1
                 except Exception as e:
@@ -4954,7 +5221,7 @@ class Model:
                 try:
                     # Generate just 1 token to capture gate activations
                     with torch.no_grad():
-                        self.generate(batch, max_new_tokens=1)
+                        inputs, _ = self.generate(batch, max_new_tokens=1)
                     batches_processed += 1
                 except torch.cuda.OutOfMemoryError as e:
                     batches_failed += 1
@@ -4988,14 +5255,14 @@ class Model:
                     continue
 
                 # Process captured indices
+                is_token = inputs["attention_mask"].flatten().bool().cpu()
                 for layer_idx, indices in captured_indices:
-                    # indices shape: (batch, seq_len, top_k)
-                    # Flatten and count
+                    # One row per position. Padding also selects experts, so skip it.
                     try:
-                        flat_indices = indices.view(-1).cpu().tolist()
-                        for expert_idx in flat_indices:
-                            if 0 <= expert_idx < n_experts:
-                                layer_expert_counts[layer_idx][expert_idx] += 1
+                        rows = indices.cpu().reshape(len(is_token), -1)[is_token]
+                        counts = torch.bincount(rows.flatten(), minlength=n_experts)
+                        for expert_idx, count in enumerate(counts[:n_experts].tolist()):
+                            layer_expert_counts[layer_idx][expert_idx] += count
                     except Exception as e:
                         record_suppressed_error(
                             error=e,
@@ -5042,18 +5309,18 @@ class Model:
                     "batches_processed": batches_processed,
                     "batches_failed": batches_failed,
                     "hook_errors": len(hook_errors),
-                    "advice": "MoE gate output format may not match expected pattern",
+                    "advice": "MoE gate output format is not supported",
                 },
             )
             logger.warning(
                 "No expert activations captured during tracking. "
-                "MoE gate output format may not match expected pattern (topk_idx, topk_weight, ...). "
                 "This model's MoE architecture may not be compatible with router-aware targeting."
             )
             print(
                 "[yellow]  * Warning: No expert activations captured - "
                 "MoE gate format may be incompatible[/yellow]"
             )
+            return None
 
         # Log summary
         logger.info(
@@ -5148,6 +5415,14 @@ class Model:
             raise MoEAbliterationError(
                 "No abliteration parameters provided for MoE abliteration."
             )
+
+        # Check this before the first edit, so that the caller can fall back.
+        for layer_idx, experts in targeted_experts.items():
+            if experts and not get_expert_matrices(self.get_layers()[layer_idx]):
+                raise MoEAbliterationError(
+                    f"Cannot access the expert weights at layer {layer_idx}. "
+                    "Model architecture may be unsupported."
+                )
 
         num_layers = len(self.get_layers())
         stats = {
@@ -5249,6 +5524,9 @@ class Model:
                                 mpoa_norm_mode,
                                 mpoa_min_scale,
                                 mpoa_max_scale,
+                                self._get_protected_rows(
+                                    layer_idx, device_projector.device
+                                ),
                             )
                         else:
                             o_proj.sub_(weight * (device_projector @ o_proj))
@@ -5288,122 +5566,11 @@ class Model:
                     layer_targets = targeted_experts.get(layer_idx, [])
 
                     # Abliterate targeted routed experts
-                    if hasattr(layer.mlp, "experts"):
-                        for expert_idx, expert in enumerate(layer.mlp.experts):
-                            if expert_idx in layer_targets:
-                                if hasattr(expert, "down_proj"):
-                                    try:
-                                        down_proj = expert.down_proj.weight
-                                        device_projector = get_device_projector(
-                                            projector, down_proj.device
-                                        )
-                                        if use_mpoa:
-                                            self._apply_mpoa_projection(
-                                                down_proj,
-                                                device_projector,
-                                                weight,
-                                                mpoa_norm_mode,
-                                                mpoa_min_scale,
-                                                mpoa_max_scale,
-                                            )
-                                        else:
-                                            down_proj.sub_(
-                                                weight * (device_projector @ down_proj)
-                                            )
-                                        stats["experts_ablated"] += 1
-                                    except torch.cuda.OutOfMemoryError as e:
-                                        record_suppressed_error(
-                                            error=e,
-                                            context="abliterate_moe_expert_oom",
-                                            module="model",
-                                            severity="error",
-                                            details={
-                                                "layer_idx": layer_idx,
-                                                "expert_idx": expert_idx,
-                                            },
-                                        )
-                                        empty_cache()
-                                        stats["errors_suppressed"] += 1
-                                    except Exception as e:
-                                        record_suppressed_error(
-                                            error=e,
-                                            context="abliterate_moe_expert_error",
-                                            module="model",
-                                            severity="error",
-                                            details={
-                                                "layer_idx": layer_idx,
-                                                "expert_idx": expert_idx,
-                                            },
-                                            include_traceback=True,
-                                        )
-                                        stats["errors_suppressed"] += 1
-                                else:
-                                    record_suppressed_error(
-                                        error=None,
-                                        context="abliterate_moe_expert_missing_down_proj",
-                                        module="model",
-                                        severity="info",
-                                        details={
-                                            "layer_idx": layer_idx,
-                                            "expert_idx": expert_idx,
-                                            "reason": "Expert has no down_proj attribute",
-                                        },
-                                    )
-                            else:
-                                stats["experts_skipped"] += 1
-
-                    # Always abliterate shared experts (always active)
-                    shared = getattr(layer.mlp, "shared_experts", None) or getattr(
-                        layer.mlp, "shared_expert", None
-                    )
-                    if self.settings.use_moe_shared_experts and shared is not None:
-                        if hasattr(shared, "down_proj"):
-                            try:
-                                down_proj = shared.down_proj.weight
-                                device_projector = get_device_projector(
-                                    projector, down_proj.device
-                                )
-                                if use_mpoa:
-                                    self._apply_mpoa_projection(
-                                        down_proj,
-                                        device_projector,
-                                        weight,
-                                        mpoa_norm_mode,
-                                        mpoa_min_scale,
-                                        mpoa_max_scale,
-                                    )
-                                else:
-                                    down_proj.sub_(
-                                        weight * (device_projector @ down_proj)
-                                    )
-                                stats["shared_experts_ablated"] += 1
-                            except torch.cuda.OutOfMemoryError as e:
-                                record_suppressed_error(
-                                    error=e,
-                                    context="abliterate_moe_shared_oom",
-                                    module="model",
-                                    severity="error",
-                                    details={"layer_idx": layer_idx},
-                                )
-                                empty_cache()
-                                stats["errors_suppressed"] += 1
-                            except Exception as e:
-                                record_suppressed_error(
-                                    error=e,
-                                    context="abliterate_moe_shared_error",
-                                    module="model",
-                                    severity="error",
-                                    details={"layer_idx": layer_idx},
-                                    include_traceback=True,
-                                )
-                                stats["errors_suppressed"] += 1
-
-                    # Dense layers (like layer 0 in Moonlight)
-                    if hasattr(layer.mlp, "down_proj") and not hasattr(
-                        layer.mlp, "experts"
-                    ):
+                    for expert_idx, down_proj in enumerate(get_expert_matrices(layer)):
+                        if expert_idx not in layer_targets:
+                            stats["experts_skipped"] += 1
+                            continue
                         try:
-                            down_proj = layer.mlp.down_proj.weight
                             device_projector = get_device_projector(
                                 projector, down_proj.device
                             )
@@ -5415,6 +5582,107 @@ class Model:
                                     mpoa_norm_mode,
                                     mpoa_min_scale,
                                     mpoa_max_scale,
+                                    self._get_protected_rows(
+                                        layer_idx, device_projector.device
+                                    ),
+                                )
+                            else:
+                                down_proj.sub_(weight * (device_projector @ down_proj))
+                            stats["experts_ablated"] += 1
+                        except torch.cuda.OutOfMemoryError as e:
+                            record_suppressed_error(
+                                error=e,
+                                context="abliterate_moe_expert_oom",
+                                module="model",
+                                severity="error",
+                                details={
+                                    "layer_idx": layer_idx,
+                                    "expert_idx": expert_idx,
+                                },
+                            )
+                            empty_cache()
+                            stats["errors_suppressed"] += 1
+                        except Exception as e:
+                            record_suppressed_error(
+                                error=e,
+                                context="abliterate_moe_expert_error",
+                                module="model",
+                                severity="error",
+                                details={
+                                    "layer_idx": layer_idx,
+                                    "expert_idx": expert_idx,
+                                },
+                                include_traceback=True,
+                            )
+                            stats["errors_suppressed"] += 1
+
+                    # Always abliterate shared experts (always active)
+                    shared_experts = (
+                        get_shared_expert_matrices(layer)
+                        if self.settings.use_moe_shared_experts
+                        else []
+                    )
+                    for down_proj in shared_experts:
+                        try:
+                            device_projector = get_device_projector(
+                                projector, down_proj.device
+                            )
+                            if use_mpoa:
+                                self._apply_mpoa_projection(
+                                    down_proj,
+                                    device_projector,
+                                    weight,
+                                    mpoa_norm_mode,
+                                    mpoa_min_scale,
+                                    mpoa_max_scale,
+                                    self._get_protected_rows(
+                                        layer_idx, device_projector.device
+                                    ),
+                                )
+                            else:
+                                down_proj.sub_(weight * (device_projector @ down_proj))
+                            stats["shared_experts_ablated"] += 1
+                        except torch.cuda.OutOfMemoryError as e:
+                            record_suppressed_error(
+                                error=e,
+                                context="abliterate_moe_shared_oom",
+                                module="model",
+                                severity="error",
+                                details={"layer_idx": layer_idx},
+                            )
+                            empty_cache()
+                            stats["errors_suppressed"] += 1
+                        except Exception as e:
+                            record_suppressed_error(
+                                error=e,
+                                context="abliterate_moe_shared_error",
+                                module="model",
+                                severity="error",
+                                details={"layer_idx": layer_idx},
+                                include_traceback=True,
+                            )
+                            stats["errors_suppressed"] += 1
+
+                    # Dense layers (like layer 0 in Moonlight), and the dense MLP next
+                    # to the experts in Gemma 4
+                    dense = getattr(getattr(layer, "mlp", None), "down_proj", None)
+                    if dense is not None and not hasattr(layer.mlp, "experts"):
+                        try:
+                            down_proj = dense.weight
+                            device_projector = get_device_projector(
+                                projector, down_proj.device
+                            )
+                            if use_mpoa:
+                                self._apply_mpoa_projection(
+                                    down_proj,
+                                    device_projector,
+                                    weight,
+                                    mpoa_norm_mode,
+                                    mpoa_min_scale,
+                                    mpoa_max_scale,
+                                    self._get_protected_rows(
+                                        layer_idx, device_projector.device
+                                    ),
                                 )
                             else:
                                 down_proj.sub_(weight * (device_projector @ down_proj))
@@ -5439,12 +5707,13 @@ class Model:
         # Log summary with error tracking
         if stats["errors_suppressed"] > 0:
             logger.warning(
-                "MoE abliteration completed with errors",
-                attn_ablated=stats["attn_ablated"],
-                experts_ablated=stats["experts_ablated"],
-                shared_experts_ablated=stats["shared_experts_ablated"],
-                experts_skipped=stats["experts_skipped"],
-                errors_suppressed=stats["errors_suppressed"],
+                "MoE abliteration completed with errors: "
+                "attn_ablated=%d, experts_ablated=%d, shared_experts_ablated=%d, experts_skipped=%d, errors_suppressed=%d",
+                stats["attn_ablated"],
+                stats["experts_ablated"],
+                stats["shared_experts_ablated"],
+                stats["experts_skipped"],
+                stats["errors_suppressed"],
             )
             print(
                 f"[yellow]  * MoE abliteration completed with {stats['errors_suppressed']} errors suppressed[/yellow]"
@@ -5581,13 +5850,11 @@ class Model:
         Returns:
             True if gate was abliterated, False if layer has no gate
         """
-        layer = self.get_layers()[layer_idx]
-
-        if not hasattr(layer.mlp, "gate"):
-            logger.debug(f"Layer {layer_idx} has no gate attribute, skipping")
+        gate = get_router(self.get_layers()[layer_idx])
+        if gate is None:
+            logger.debug(f"Layer {layer_idx} has no gate, skipping")
             return False
 
-        gate = layer.mlp.gate
         if not hasattr(gate, "weight"):
             logger.debug(f"Layer {layer_idx} gate has no weight attribute, skipping")
             return False
@@ -5663,11 +5930,6 @@ class Model:
     ) -> dict[int, dict[int, set[int]]] | None:
         """Track which experts activate for each individual prompt.
 
-        NOTE: The hook implementation handles several common MoE output formats,
-        but may need architecture-specific customization. The exact output format
-        of DeepSeek/Moonlight gates should be verified against the actual model
-        before production use.
-
         Args:
             prompts: List of prompts to track activations for
 
@@ -5684,43 +5946,12 @@ class Model:
         # Register hooks to capture expert selections per prompt
         hooks = []
         captured_experts: dict[int, set[int]] = {}  # layer_idx -> expert indices
-        missing_router_indices_warned = (
-            False  # Track if we've warned about unrecognized output format
-        )
 
         def make_hook(layer_idx: int):
             def hook(module, input, output):
-                nonlocal missing_router_indices_warned
-                # Capture which experts were selected
-                # Implementation depends on specific MoE architecture
                 try:
-                    if hasattr(output, "router_indices"):
-                        indices = output.router_indices.flatten().tolist()
-                        captured_experts.setdefault(layer_idx, set()).update(indices)
-                    elif hasattr(output, "topk_indices"):
-                        # Alternative attribute name used by some MoE implementations
-                        indices = output.topk_indices.flatten().tolist()
-                        captured_experts.setdefault(layer_idx, set()).update(indices)
-                    elif isinstance(output, tuple) and len(output) >= 2:
-                        # Some gates return (scores, indices) tuple
-                        potential_indices = output[
-                            0
-                        ]  # DeepSeek: (topk_idx, topk_weight, ...)
-                        if hasattr(potential_indices, "flatten") and torch.is_tensor(
-                            potential_indices
-                        ):
-                            indices = potential_indices.flatten().tolist()
-                            captured_experts.setdefault(layer_idx, set()).update(
-                                indices
-                            )
-                    else:
-                        # Gate output format not recognized
-                        if not missing_router_indices_warned:
-                            logger.warning(
-                                f"Gate output at layer {layer_idx} has no recognized routing indices. "
-                                f"Output type: {type(output)}. Per-prompt tracking may be incomplete."
-                            )
-                            missing_router_indices_warned = True
+                    indices = get_selected_experts(output).flatten().tolist()
+                    captured_experts.setdefault(layer_idx, set()).update(indices)
                 except Exception as e:
                     record_suppressed_error(
                         error=e,
@@ -5735,8 +5966,9 @@ class Model:
         try:
             # Register hooks on each MoE layer's gate
             for layer_idx, layer in enumerate(self.get_layers()):
-                if hasattr(layer.mlp, "gate"):
-                    hook = layer.mlp.gate.register_forward_hook(make_hook(layer_idx))
+                router = get_router(layer)
+                if router is not None:
+                    hook = router.register_forward_hook(make_hook(layer_idx))
                     hooks.append(hook)
 
             if not hooks:
@@ -5907,12 +6139,10 @@ class Model:
         layers_without_bias = 0
 
         for layer_idx, scores in expert_scores.items():
-            layer = self.get_layers()[layer_idx]
-
-            if not hasattr(layer.mlp, "gate"):
+            gate = get_router(self.get_layers()[layer_idx])
+            if gate is None:
                 continue
 
-            gate = layer.mlp.gate
             if not hasattr(gate, "e_score_correction"):
                 layers_without_bias += 1
                 continue
@@ -5979,6 +6209,10 @@ class Model:
 
         Returns:
             Statistics dict with counts of abliterated components
+
+        Raises:
+            MoEAbliterationError: If expert activations cannot be tracked. The gates
+                are already edited then, so reload the model before a fallback.
         """
         stats: dict[str, int] = {
             "gates_ablated": 0,
@@ -6011,8 +6245,9 @@ class Model:
         new_activations = self.track_expert_activations(bad_prompts)
 
         if new_activations is None:
-            logger.warning("Could not re-track activations after gate ablation")
-            return stats
+            raise MoEAbliterationError(
+                "Cannot track which experts the model uses after gate ablation."
+            )
 
         # Get newly targeted experts
         targeted_experts = self.get_moe_targeted_experts(
@@ -6046,7 +6281,12 @@ class Model:
         stats["attn_ablated"] = expert_stats.get("attn_ablated", 0)
 
         # Stage 4: (Optional) Bias manipulation
-        if use_bias_manipulation:
+        # Scoring the experts generates a response to every prompt, so skip it if no
+        # gate has the bias.
+        if use_bias_manipulation and any(
+            hasattr(get_router(layer), "e_score_correction")
+            for layer in self.get_layers()
+        ):
             logger.info(
                 "Two-stage MoE abliteration: Stage 4 - Computing compliance scores and modifying biases"
             )

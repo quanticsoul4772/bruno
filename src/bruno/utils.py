@@ -89,16 +89,20 @@ def retry_with_backoff(
                     if attempt < max_retries:
                         delay = min(base_delay * (exponential_base**attempt), max_delay)
                         logger.warning(
-                            f"Retry {attempt + 1}/{max_retries} after {delay:.1f}s",
-                            error=str(e),
-                            func=func.__name__,
+                            "Retry %d/%d of %s after %.1fs: %s",
+                            attempt + 1,
+                            max_retries,
+                            func.__name__,
+                            delay,
+                            e,
                         )
                         time.sleep(delay)
                     else:
                         logger.error(
-                            f"All {max_retries} retries exhausted",
-                            error=str(e),
-                            func=func.__name__,
+                            "All %d retries of %s exhausted: %s",
+                            max_retries,
+                            func.__name__,
+                            e,
                         )
             raise last_exception
 
@@ -360,10 +364,10 @@ def load_prompts(specification: DatasetSpecification) -> list[str]:
             # Check for authentication or not found
             if e.response.status_code == 401:
                 print(f"[red]Authentication Required: {specification.dataset}[/]")
-                print("[yellow]Run: huggingface-cli login[/]")
+                print("[yellow]Run: hf auth login[/]")
                 raise DatasetError(
                     f"Dataset '{specification.dataset}' requires authentication. "
-                    f"Run 'huggingface-cli login' first."
+                    f"Run 'hf auth login' first."
                 ) from e
             elif e.response.status_code == 404:
                 print(f"[red]Dataset Not Found: {specification.dataset}[/]")
@@ -534,10 +538,10 @@ This is an abliterated version of {model_link} with reduced refusals while prese
 """)
 
     # Bruno Score (Feature 7)
-    if validation_report and isinstance(validation_report, ValidationReport):
+    if validation_report:
         if validation_report.baseline and validation_report.post_abliteration:
             bruno_score = validation_report.compute_bruno_score()
-            if bruno_score > 0:
+            if bruno_score > 0 and validation_report.baseline.refusal_rate > 0:
                 # Compute component scores
                 cap_pct = (
                     1.0
@@ -553,7 +557,7 @@ This is an abliterated version of {model_link} with reduced refusals while prese
 """)
 
     # Benchmark table (if validation report available)
-    if validation_report and isinstance(validation_report, ValidationReport):
+    if validation_report:
         if validation_report.baseline and validation_report.post_abliteration:
             base_mmlu = validation_report.baseline.mmlu_scores
             post_mmlu = validation_report.post_abliteration.mmlu_scores
@@ -564,8 +568,8 @@ This is an abliterated version of {model_link} with reduced refusals while prese
                 sections.append("| :-------- | :--------: | :------------: | :---: |")
 
                 # MMLU average first
-                base_avg = validation_report.baseline.mmlu_average
-                post_avg = validation_report.post_abliteration.mmlu_average
+                base_avg = validation_report.baseline.mmlu_average * 100
+                post_avg = validation_report.post_abliteration.mmlu_average * 100
                 delta_avg = post_avg - base_avg
                 delta_str = f"{delta_avg:+.1f}%" if delta_avg != 0 else "0.0%"
                 sections.append(

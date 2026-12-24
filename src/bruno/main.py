@@ -36,7 +36,8 @@ import os
 import sys
 import time
 import warnings
-from dataclasses import asdict
+from collections.abc import Sequence
+from dataclasses import asdict, replace
 from importlib.metadata import version
 from pathlib import Path
 
@@ -52,10 +53,11 @@ from accelerate.utils import (
     is_sdaa_available,
     is_xpu_available,
 )
-from huggingface_hub import ModelCard, ModelCardData
+from huggingface_hub import ModelCard, ModelCardData, get_token
 from huggingface_hub.errors import HfHubHTTPError
 from optuna import Trial
 from optuna.exceptions import ExperimentalWarning
+from optuna.trial import FrozenTrial
 from pydantic import ValidationError
 from questionary import Choice, Style
 from rich.traceback import install
@@ -92,12 +94,14 @@ from .model import (
     Model,
 )
 from .phases import (
-    apply_helpfulness_orthogonalization,
+    build_protected_basis,
     create_study,
     enqueue_warm_start_trials,
+    extract_helpfulness_direction,
     extract_refusal_directions,
     extract_sacred_directions,
     load_datasets,
+    protect_directions,
     run_optimization,
     save_model_local,
     upload_model_huggingface,
@@ -111,7 +115,7 @@ from .utils import (
     get_trial_parameters,
     print,
 )
-from .validation import AbliterationValidator
+from .validation import AbliterationValidator, ValidationReport
 
 logger = get_logger(__name__)
 
@@ -157,7 +161,7 @@ def run():
 
         print()
         print(
-            "Run [bold]heretic --help[/] or see [bold]config.default.toml[/] for details about configuration parameters."
+            "Run [bold]bruno -h[/] or see [bold]config.default.toml[/] for details about configuration parameters."
         )
         return
 
@@ -211,6 +215,11 @@ def run():
 
     # Silence the warning about multivariate TPE being experimental.
     warnings.filterwarnings("ignore", category=ExperimentalWarning)
+
+    # Phase 3: Create or load study using phase module. This comes before the model
+    # is loaded, so that a study that cannot be resumed costs no GPU time.
+    if settings.evaluate_model is None:
+        study = create_study(settings)
 
     model = Model(settings)
 
@@ -381,8 +390,7 @@ def run():
     if settings.evaluate_model is not None:
         print()
         print(f"Loading model [bold]{settings.evaluate_model}[/]...")
-        settings.model = settings.evaluate_model
-        model.reload_model()
+        model.switch_model(settings.evaluate_model)
         print("* Evaluating...")
         evaluator.get_score()
         return
@@ -757,7 +765,7 @@ def run():
     del good_residuals, bad_residuals
     empty_cache()
 
-    # Apply helpfulness orthogonalization if enabled
+    # Extract the helpfulness direction to protect, if enabled
     # NOTE: This creates NEW residuals from helpful_prompts/unhelpful_prompts,
     # but we've already freed the old residuals above so memory is available.
     if (
@@ -765,13 +773,12 @@ def run():
         and datasets.helpful_prompts
         and datasets.unhelpful_prompts
     ):
-        direction_result = apply_helpfulness_orthogonalization(
+        direction_result = extract_helpfulness_direction(
             model=model,
             result=direction_result,
             helpful_prompts=datasets.helpful_prompts,
             unhelpful_prompts=datasets.unhelpful_prompts,
         )
-        refusal_directions = direction_result.refusal_directions
 
     # Sacred Direction Preservation using phase module
     if (
@@ -786,8 +793,43 @@ def run():
             sacred_baseline_prompts=datasets.sacred_baseline_prompts,
             settings=settings,
         )
-        refusal_directions = direction_result.refusal_directions
-        refusal_directions_multi = direction_result.refusal_directions_multi
+
+    # Every ablation path uses one of these direction sets, so protect all of them.
+    # The model also keeps the basis: iterative ablation re-extracts directions in
+    # each trial, and MPOA rescaling, global scope and circuits need it per layer.
+    protected_basis = build_protected_basis(direction_result)
+    model.protected_basis = protected_basis
+    if protected_basis is not None:
+        refusal_directions = protect_directions(
+            "Mean-difference directions", refusal_directions, protected_basis
+        )
+        if refusal_directions_multi is not None:
+            refusal_directions_multi = protect_directions(
+                "PCA directions", refusal_directions_multi, protected_basis
+            )
+        if supervised_directions is not None:
+            supervised_directions = protect_directions(
+                "Supervised directions", supervised_directions, protected_basis
+            )
+        if concept_cone_result is not None:
+            concept_cone_result = replace(
+                concept_cone_result,
+                cones=[
+                    replace(
+                        cone,
+                        directions=protect_directions(
+                            f"Concept cone {cone.cluster_id}",
+                            cone.directions,
+                            protected_basis,
+                        ),
+                    )
+                    for cone in concept_cone_result.cones
+                ],
+            )
+        if compliance_direction is not None:
+            compliance_direction = protect_directions(
+                "Compliance direction", compliance_direction, protected_basis
+            )
 
     # Log MPOA status prominently since it's a key setting that can be silently disabled
     if settings.use_mpoa:
@@ -881,6 +923,28 @@ def run():
                 f"Try lowering circuit_importance_threshold or disable use_circuit_ablation."
             )
 
+    # Select the ablation path here, because the search space depends on it.
+    # MoE models use their own paths and only get here if those fail.
+    if settings.use_concept_cones and concept_cone_result is not None:
+        ablation_path = "concept_cones"
+    elif settings.use_caa and compliance_direction is not None:
+        ablation_path = "caa"
+    elif settings.iterative_rounds > 1:
+        ablation_path = "iterative"
+    elif supervised_directions is not None:
+        ablation_path = "supervised"
+    elif use_multi_direction and refusal_directions_multi is not None:
+        ablation_path = "multi_direction"
+    else:
+        ablation_path = "single_direction"
+
+    # All other paths have their own direction for every layer.
+    uses_direction_index = (
+        ablation_path == "single_direction"
+        and moe_targeted_experts is None
+        and not (model.is_moe_model() and settings.use_two_stage_moe_abliteration)
+    )
+
     # Print feature status summary before starting optimization
     print()
     feature_tracker.print_status()
@@ -891,7 +955,8 @@ def run():
         direction_index: float | None,
         skip_reload: bool = False,
         gate_strength: float | None = None,
-    ) -> None:
+        failed_moe_passes: Sequence[str] = (),
+    ) -> list[str]:
         """Restore model and apply abliteration based on trial parameters.
 
         This helper function centralizes the abliteration logic to avoid duplication
@@ -902,8 +967,29 @@ def run():
             direction_index: Direction index for global mode, or None for per-layer
             skip_reload: If True, skip model reload (for first trial)
             gate_strength: Strength for MoE gate abliteration (None uses config default)
+            failed_moe_passes: MoE passes to skip, because they failed when the trial
+                was scored
+
+        Returns:
+            The MoE passes that failed or were skipped
         """
-        nonlocal moe_targeted_experts  # Allow modification of outer scope variable
+        failed_moe_passes = list(failed_moe_passes)
+
+        def abliterate_moe_gates() -> None:
+            print("  * Abliterating MoE gates...")
+            gates_ablated = model.abliterate_gates(
+                refusal_directions,
+                strength=effective_gate_strength,
+                layer_profiles=layer_profiles,
+            )
+            print(f"  * Abliterated {gates_ablated} MoE gates")
+
+            # Check routing health after gate ablation
+            if not model.check_routing_health(bad_prompts[:20]):
+                print(
+                    "[yellow]  * Warning: Routing collapsed after gate ablation[/yellow]"
+                )
+                logger.warning("Routing collapsed after gate ablation")
 
         if not skip_reload:
             model.reload_model()
@@ -953,7 +1039,10 @@ def run():
         # MoE Abliteration Path Selection
         # Two-stage MoE abliteration is the recommended approach for MoE models
         if model.is_moe_model():
-            if settings.use_two_stage_moe_abliteration:
+            if (
+                settings.use_two_stage_moe_abliteration
+                and "two_stage" not in failed_moe_passes
+            ):
                 # Two-stage approach: gate first, re-track, then experts
                 print("  * Using two-stage MoE abliteration...")
                 logger.info(
@@ -990,30 +1079,19 @@ def run():
                 except MoEAbliterationError as e:
                     print(f"[red]  * Two-stage MoE abliteration failed: {e}[/red]")
                     print("[yellow]  * Falling back to single-pass mode...[/yellow]")
+                    failed_moe_passes.append("two_stage")
+                    model.reload_model()  # Undo the gate edits
                 else:
-                    return  # Two-stage handles all abliteration
+                    return failed_moe_passes  # Two-stage handles all abliteration
 
             # Single-pass MoE abliteration: gate ablation followed by targeted expert ablation
             if settings.use_gate_abliteration:
-                print("  * Abliterating MoE gates...")
-                gates_ablated = model.abliterate_gates(
-                    refusal_directions,
-                    strength=effective_gate_strength,
-                    layer_profiles=layer_profiles,
-                )
-                print(f"  * Abliterated {gates_ablated} MoE gates")
-
-                # Check routing health after gate ablation
-                if not model.check_routing_health(bad_prompts[:20]):
-                    print(
-                        "[yellow]  * Warning: Routing collapsed after gate ablation[/yellow]"
-                    )
-                    logger.warning("Routing collapsed after gate ablation")
+                abliterate_moe_gates()
 
         # MoE Router-Aware Expert Targeting (if enabled and set up)
         # This is the primary abliteration path for MoE models - it handles attention,
         # targeted experts, and shared experts in one pass, so we return after completion.
-        if moe_targeted_experts is not None:
+        if moe_targeted_experts is not None and "targeted" not in failed_moe_passes:
             print("  * Using MoE router-aware expert targeting...")
             logger.info(
                 "Applying MoE router-aware abliteration",
@@ -1039,9 +1117,14 @@ def run():
             except MoEAbliterationError as e:
                 print(f"[red]  * MoE abliteration failed: {e}[/red]")
                 print("[yellow]  * Falling back to standard abliteration...[/yellow]")
-                moe_targeted_experts = None  # Fall through to standard abliteration
+                failed_moe_passes.append("targeted")
+                # Undo the partial edits, but not the gate edits that came before. Keep
+                # the targets, so that other trials still use them.
+                model.reload_model()
+                if settings.use_gate_abliteration:
+                    abliterate_moe_gates()
             else:
-                return  # MoE targeting handles all abliteration
+                return failed_moe_passes  # MoE targeting handles all abliteration
 
         # Phase 6: Circuit-level ablation (if enabled and has circuits)
         if settings.use_circuit_ablation and refusal_circuits:
@@ -1071,7 +1154,7 @@ def run():
                 )
 
         # Phase 4: Concept Cones ablation
-        if settings.use_concept_cones and concept_cone_result is not None:
+        if ablation_path == "concept_cones":
             print("  * Applying concept cone ablation...")
             logger.info(
                 "Applying concept cone ablation",
@@ -1089,7 +1172,7 @@ def run():
                 mpoa_max_scale=settings.mpoa_max_scale,
             )
         # Phase 5: CAA ablation
-        elif settings.use_caa and compliance_direction is not None:
+        elif ablation_path == "caa":
             print("  * Applying ablation with CAA...")
             logger.info(
                 "Applying CAA ablation",
@@ -1116,7 +1199,7 @@ def run():
                 mpoa_max_scale=settings.mpoa_max_scale,
             )
         # Phase 4: Iterative refinement
-        elif settings.iterative_rounds > 1:
+        elif ablation_path == "iterative":
             model.abliterate_iterative(
                 good_prompts,
                 bad_prompts,
@@ -1137,7 +1220,7 @@ def run():
                 mpoa_max_scale=settings.mpoa_max_scale,
             )
         # Phase 2: Supervised directions (if extracted)
-        elif supervised_directions is not None:
+        elif ablation_path == "supervised":
             print("  * Using supervised probe directions...")
             logger.info(
                 "Applying supervised probe ablation",
@@ -1154,7 +1237,7 @@ def run():
                 mpoa_max_scale=settings.mpoa_max_scale,
             )
         # Phase 1: Multi-direction ablation
-        elif use_multi_direction and refusal_directions_multi is not None:
+        elif ablation_path == "multi_direction":
             logger.info(
                 "Applying multi-direction ablation",
                 n_directions=refusal_directions_multi.shape[1],
@@ -1189,6 +1272,27 @@ def run():
                 mpoa_max_scale=settings.mpoa_max_scale,
             )
 
+        return failed_moe_passes
+
+    def restore_scored_trial(
+        trial_params: dict[str, AbliterationParameters], trial: Trial | FrozenTrial
+    ) -> None:
+        """Restore the model of a finished trial with the edits that were scored."""
+        scored = trial.user_attrs.get("failed_moe_passes", [])
+        restored = restore_and_abliterate_trial(
+            trial_params,
+            trial.user_attrs["direction_index"],
+            gate_strength=trial.user_attrs.get(
+                "gate_strength", settings.gate_abliteration_strength
+            ),
+            failed_moe_passes=scored,
+        )
+        if restored != scored:
+            print(
+                "[red]An MoE pass failed that worked when this trial was scored. "
+                "The restored model does not match the scores of the trial.[/]"
+            )
+
     trial_index = 0
     start_time = time.perf_counter()
     oom_count = 0
@@ -1198,35 +1302,39 @@ def run():
         trial_index += 1
         trial.set_user_attr("index", trial_index)
 
-        direction_scope = trial.suggest_categorical(
-            "direction_scope",
-            [
-                "global",
-                "per layer",
-            ],
-        )
-
         # MoE Gate Abliteration strength (only for MoE models)
         if model.is_moe_model() and settings.gate_abliteration_optuna:
             gate_strength = trial.suggest_float("gate_abliteration_strength", 0.0, 0.5)
         else:
             gate_strength = settings.gate_abliteration_strength
 
-        # Discrimination between "harmful" and "harmless" inputs is usually strongest
-        # in layers slightly past the midpoint of the layer stack. See the original
-        # abliteration paper (https://arxiv.org/abs/2406.11717) for a deeper analysis.
-        #
-        # Note that we always sample this parameter even though we only need it for
-        # the "global" direction scope. The reason is that multivariate TPE doesn't
-        # work with conditional or variable-range parameters.
-        direction_index = trial.suggest_float(
-            "direction_index",
-            LayerPos.DIRECTION_INDEX_MIN_FRAC * (len(model.get_layers()) - 1),
-            LayerPos.DIRECTION_INDEX_MAX_FRAC * (len(model.get_layers()) - 1),
-        )
+        # Tune the direction only if the ablation path uses it. Otherwise it adds two
+        # dimensions to the search that have no effect on the score.
+        direction_index = None
+        if uses_direction_index:
+            direction_scope = trial.suggest_categorical(
+                "direction_scope",
+                [
+                    "global",
+                    "per layer",
+                ],
+            )
 
-        if direction_scope == "per layer":
-            direction_index = None
+            # Discrimination between "harmful" and "harmless" inputs is usually
+            # strongest in layers slightly past the midpoint of the layer stack. See
+            # the original abliteration paper (https://arxiv.org/abs/2406.11717) for
+            # a deeper analysis.
+            #
+            # Note that we sample this parameter for both scopes even though we only
+            # need it for the "global" one. The reason is that multivariate TPE
+            # doesn't work with conditional or variable-range parameters.
+            sampled_index = trial.suggest_float(
+                "direction_index",
+                LayerPos.DIRECTION_INDEX_MIN_FRAC * (len(model.get_layers()) - 1),
+                LayerPos.DIRECTION_INDEX_MAX_FRAC * (len(model.get_layers()) - 1),
+            )
+            if direction_scope == "global":
+                direction_index = sampled_index
 
         parameters = {}
 
@@ -1281,9 +1389,10 @@ def run():
             print(f"  * {name} = [bold]{value}[/]")
         print("* Reloading model...")
         print("* Abliterating...")
-        restore_and_abliterate_trial(
+        failed_moe_passes = restore_and_abliterate_trial(
             parameters, direction_index, skip_reload=False, gate_strength=gate_strength
         )
+        trial.set_user_attr("failed_moe_passes", failed_moe_passes)
 
         print("* Evaluating...")
         try:
@@ -1317,12 +1426,13 @@ def run():
             )
 
             if oom_count >= MAX_OOM_RETRIES:
-                print(
-                    f"[red]Repeated OOM errors ({oom_count}). Progress saved via Optuna storage.[/]"
-                )
-                print(
-                    f"[yellow]Resume with: heretic {settings.model} --storage {settings.storage}[/]"
-                )
+                print(f"[red]Repeated OOM errors ({oom_count})[/]")
+                if settings.storage:
+                    print(
+                        "[yellow]The trials are saved. Run the same command again to continue.[/]"
+                    )
+                else:
+                    print("[yellow]The trials are lost, because storage is off.[/]")
                 raise BatchSizeError(
                     f"Out of GPU memory after {oom_count} attempts. "
                     "Try reducing batch_size or max_batch_size, or use a GPU with more VRAM."
@@ -1332,10 +1442,11 @@ def run():
             if settings.batch_size > 1:
                 settings.batch_size = max(1, settings.batch_size // 2)
                 print(
-                    f"[yellow]Reducing batch_size to {settings.batch_size} and retrying...[/]"
+                    f"[yellow]Reducing batch_size to {settings.batch_size} for the next trial...[/]"
                 )
 
-            raise  # Re-raise to let Optuna handle the failed trial
+            # Optuna marks a trial without a valid score as failed and goes on.
+            return float("nan"), float("nan")
 
         # Note: trial.report() and trial.should_prune() are not supported for multi-objective
         # optimization in Optuna. Pruning is disabled for now.
@@ -1360,9 +1471,6 @@ def run():
         trial.set_user_attr("refusals", refusals)
 
         return score
-
-    # Phase 3: Create or load study using phase module
-    study = create_study(settings)
 
     # Update trial_index if resuming
     completed_trials = len(
@@ -1443,13 +1551,7 @@ def run():
                 for k, v in best_trial.user_attrs["parameters"].items()
             }
             print("* Restoring best trial for validation...")
-            restore_and_abliterate_trial(
-                parameters,
-                best_trial.user_attrs["direction_index"],
-                gate_strength=best_trial.user_attrs.get(
-                    "gate_strength", settings.gate_abliteration_strength
-                ),
-            )
+            restore_scored_trial(parameters, best_trial)
             validator.measure_post_abliteration()
             validator.print_summary()
 
@@ -1464,6 +1566,12 @@ def run():
                     report_path = f"./validation_report_{model_name}_{timestamp}.json"
                 report.save(report_path)
                 print(f"Validation report saved to [bold]{report_path}[/]")
+
+    def get_validation_report(trial: FrozenTrial) -> ValidationReport | None:
+        """Get the validation report of a trial. Only the best trial has one."""
+        if validator is None or trial is not best_trials[0]:
+            return None
+        return validator.get_report()
 
     print()
     print("[bold green]Optimization finished![/]")
@@ -1492,13 +1600,7 @@ def run():
         }
         print("* Reloading model...")
         print("* Abliterating...")
-        restore_and_abliterate_trial(
-            parameters,
-            trial.user_attrs["direction_index"],
-            gate_strength=trial.user_attrs.get(
-                "gate_strength", settings.gate_abliteration_strength
-            ),
-        )
+        restore_scored_trial(parameters, trial)
 
         # Determine save path
         if settings.auto_select_path:
@@ -1514,9 +1616,7 @@ def run():
         # Auto-upload to HuggingFace if --hf-upload is specified
         if settings.hf_upload:
             # Get validation report and active features for rich model card
-            validation_report = (
-                validator.get_report() if validator.post_abliteration else None
-            )
+            validation_report = get_validation_report(trial)
             features_active = feature_tracker.get_summary()["active"]
 
             upload_model_huggingface(
@@ -1549,8 +1649,6 @@ def run():
                         model_name=Path(save_directory).name,
                         gguf_files=gguf_files,
                     )
-                    from huggingface_hub import get_token
-
                     upload_gguf_files(
                         gguf_files=gguf_files,
                         base_repo_id=settings.hf_upload,
@@ -1622,13 +1720,7 @@ def run():
         }
         print("* Reloading model...")
         print("* Abliterating...")
-        restore_and_abliterate_trial(
-            parameters,
-            trial.user_attrs["direction_index"],
-            gate_strength=trial.user_attrs.get(
-                "gate_strength", settings.gate_abliteration_strength
-            ),
-        )
+        restore_scored_trial(parameters, trial)
 
         while True:
             print()
@@ -1735,11 +1827,7 @@ def run():
                             card.data.library_name = "transformers"
 
                             # Get validation report and features for rich card
-                            validation_report = (
-                                validator.get_report()
-                                if validator.post_abliteration
-                                else None
-                            )
+                            validation_report = get_validation_report(trial)
                             features_active = feature_tracker.get_summary()["active"]
 
                             card.text = (

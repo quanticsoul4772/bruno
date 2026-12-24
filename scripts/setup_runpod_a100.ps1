@@ -34,9 +34,9 @@ echo 'export HF_HOME=/workspace/.cache/huggingface' >> ~/.bashrc &&
 cat > /workspace/config.toml << 'CONFIGEOF'
 model = \"Qwen/Qwen2.5-Coder-32B-Instruct\"
 
-# Single A100 80GB - all optimizations enabled
+# Single A100 80GB - a 32B model with cached weights does not fit
 device_map = \"auto\"
-cache_weights = true
+cache_weights = false
 compile = true
 iterative_rounds = 1
 use_pca_extraction = false
@@ -105,13 +105,13 @@ if ($testResult -match "TEST_COMPLETE") {
 }
 
 # Phase 5: Start production run
-Write-Host "`n[5/5] Starting production run (200 trials, ~12-15 hours)..." -ForegroundColor Yellow
+Write-Host "`n[5/5] Starting production run (200 trials, ~13-15 hours)..." -ForegroundColor Yellow
 
 $prodCommands = @"
 cd /workspace &&
 sed -i 's/n_trials = 1/n_trials = 200/' config.toml &&
-nohup bruno > bruno.log 2>&1 & sleep 2 &&
-ps aux | grep '[h]eretic' &&
+nohup bruno > bruno.log 2>&1 & sleep 30 &&
+pgrep -x bruno &&
 echo 'PRODUCTION_STARTED'
 "@
 
@@ -126,8 +126,8 @@ if ($prodResult -match "PRODUCTION_STARTED") {
     Write-Host "  ssh -T $PodSSH 'tail -f /workspace/bruno.log'" -ForegroundColor White
     Write-Host "`nOr check trial count:" -ForegroundColor Yellow
     Write-Host "  ssh -T $PodSSH 'grep \"Running trial\" /workspace/bruno.log | tail -5'" -ForegroundColor White
-    Write-Host "`nExpected completion: ~12-15 hours from now" -ForegroundColor Gray
-    Write-Host "Estimated cost: `$14-18 total`n" -ForegroundColor Gray
+    Write-Host "`nExpected completion: ~13-15 hours from now" -ForegroundColor Gray
+    Write-Host "Estimated cost: `$25-28 total`n" -ForegroundColor Gray
 } else {
     Write-Host "  ✗ Failed to start production run" -ForegroundColor Red
     Write-Host $prodResult

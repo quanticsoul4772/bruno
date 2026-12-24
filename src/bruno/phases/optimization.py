@@ -27,6 +27,10 @@ from ..transfer import (
 )
 from ..utils import print
 
+# Increase this whenever the same edit would get a different score, so that a study
+# never mixes trials that are not comparable.
+SCORING_VERSION = 3
+
 
 def create_study(settings: Settings) -> Study:
     """Create or load an Optuna study with persistent storage.
@@ -38,8 +42,24 @@ def create_study(settings: Settings) -> Study:
         Optuna Study object, ready for optimization
 
     Raises:
-        ConfigurationError: If study creation fails
+        ConfigurationError: If study creation fails, or if the study holds trials
+            from a version of bruno that scored them differently
     """
+    study = _load_or_create_study(settings)
+
+    if study.trials and study.user_attrs.get("scoring_version") != SCORING_VERSION:
+        raise ConfigurationError(
+            f"Study '{settings.study_name}' in {settings.storage} has trials from a "
+            "version of bruno that calculated scores differently. They cannot be "
+            "compared with new trials. Set --study-name to a new name. "
+            "The existing study is not changed."
+        )
+    study.set_user_attr("scoring_version", SCORING_VERSION)
+    return study
+
+
+def _load_or_create_study(settings: Settings) -> Study:
+    """Open the study in the configured storage, creating it if needed."""
     try:
         study = optuna.create_study(
             study_name=settings.study_name,

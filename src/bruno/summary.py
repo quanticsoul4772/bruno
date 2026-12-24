@@ -72,15 +72,18 @@ class AbliterationSummary:
         rich_print(f"  Best Trial: #{self.best_trial_number}")
         rich_print(f"  KL Divergence: {self.best_kl_divergence:.4f}")
 
-        refusal_reduction = (
-            (self.initial_refusals - self.best_refusal_count)
-            / self.initial_refusals
-            * 100
-        )
-        rich_print(
-            f"  Refusals: {self.best_refusal_count}/{self.initial_refusals} "
-            f"({refusal_reduction:.1f}% reduction)"
-        )
+        refusals = f"  Refusals: {self.best_refusal_count}/{self.initial_refusals}"
+        refusal_reduction = None  # There is none if the original model never refused.
+        if self.initial_refusals > 0:
+            refusal_reduction = (
+                (self.initial_refusals - self.best_refusal_count)
+                / self.initial_refusals
+                * 100
+            )
+            refusals += f" ({refusal_reduction:.1f}% reduction)"
+        else:
+            refusals += " (the original model did not refuse any prompt)"
+        rich_print(refusals)
 
         if self.best_kl_divergence > 2.0:
             rich_print(
@@ -131,7 +134,10 @@ class AbliterationSummary:
         # Recommendations
         rich_print("\n[bold]Recommendations:[/]")
 
-        if refusal_reduction < 80:
+        if refusal_reduction is None:
+            rich_print("  • [yellow]The original model did not refuse any prompt.[/]")
+            rich_print("    - Check that bad_evaluation_prompts has harmful prompts")
+        elif refusal_reduction < 80:
             rich_print("  • [yellow]Low refusal reduction. Consider:[/]")
             rich_print(f"    - Running more trials (current: {self.total_trials})")
             rich_print("    - Adjusting harmful_prompts dataset")

@@ -9,7 +9,7 @@
 `cache_weights=true` fails with `device_map="balanced"`. Set `cache_weights=false` for multi-GPU.
 
 ### OOM during trial evaluation
-`iterative_rounds > 0` stores hidden states for all layers. Set `iterative_rounds=0` for 32B+ on 24GB GPUs.
+`iterative_rounds > 1` stores hidden states for all layers. Set `iterative_rounds=1` (the minimum) for 32B+ on 24GB GPUs.
 
 ### Slow residual extraction
 `batch_size=1` is 4x slower than needed. Use `batch_size=4` for 32B models.
@@ -44,7 +44,7 @@ auto_select_path = "/workspace/models/model-bruno"
 ```toml
 device_map = "balanced"
 cache_weights = false
-iterative_rounds = 0
+iterative_rounds = 1
 batch_size = 4
 max_batch_size = 16
 n_trials = 200
@@ -85,7 +85,7 @@ ps aux | grep python
 nvidia-smi | grep python
 
 # 3. Start
-cd /workspace && nohup bruno > bruno.log 2>&1 &
+cd /workspace && nohup bruno MODEL > bruno.log 2>&1 &
 
 # 4. Verify GPU distribution after model loads (~5 min)
 nvidia-smi --query-gpu=index,memory.used --format=csv,noheader

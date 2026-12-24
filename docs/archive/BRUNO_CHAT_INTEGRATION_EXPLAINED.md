@@ -650,7 +650,7 @@ Bruno: [streams code to code.py]
 **3. Workflow Efficiency**
 ```bash
 # Abliterate, then immediately test
-bruno --model X --n-trials 200 --auto-select
+bruno --model X --n-trials 200 --auto-select true
 bruno chat --model ./models/X-bruno
 
 # All in one tool

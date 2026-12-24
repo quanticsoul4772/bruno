@@ -2,20 +2,20 @@
 
 Collection of utility scripts for testing, deployment, and cloud GPU management.
 
-> **Note:** Most cloud GPU operations should use the `heretic-vast` CLI instead of these scripts.
+> **Note:** Most cloud GPU operations should use the `bruno-vast` CLI instead of these scripts.
 > These scripts are maintained for reference and specific use cases.
 
 ## Cloud GPU Management
 
-**Recommended: Use `heretic-vast` CLI**
+**Recommended: Use `bruno-vast` CLI**
 ```bash
-uv run heretic-vast create RTX_4090 4
-uv run heretic-vast setup
-uv run heretic-vast watch
+uv run bruno-vast create RTX_4090 4
+uv run bruno-vast setup
+uv run bruno-vast watch
 ```
 
 **Legacy Scripts (for reference):**
-- `runpod.ps1` - PowerShell RunPod management (use heretic-vast instead)
+- `runpod.ps1` - PowerShell RunPod management (use bruno-vast instead)
 - `setup_runpod_a100.ps1` - A100 setup automation
 - `start-abliteration.ps1` - Start abliteration on cloud
 - `vast.bat` - Batch wrapper for Vast.ai
@@ -24,7 +24,7 @@ uv run heretic-vast watch
 
 ## Model Management
 
-- `download-model.ps1` - Download models from cloud (use `heretic-vast download` instead)
+- `download-model.ps1` - Download models from cloud (use `bruno-vast download` instead)
 - `compare-models.ps1` - Compare original vs abliterated models
 - `convert-to-gguf.ps1` - Convert models to GGUF format
 
@@ -39,12 +39,12 @@ uv run heretic-vast watch
 
 - `setup_runpod_a100.md` - Detailed RunPod A100 80GB setup guide
 - `setup_pod.sh` / `setup-pod.sh` - Shell setup scripts
-- `start_abliteration.sh` - Start abliteration in background
+- `start_abliteration.sh` - Start abliteration (stops when the connection ends)
 
 ## Usage Notes
 
 **PowerShell Scripts:**
-- Run from project root
+- Run `runpod.ps1`, `start-abliteration.ps1` and `test-on-cloud.ps1` from the `scripts/` folder, and the others from the project root
 - May require execution policy: `Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser`
 
 **Shell Scripts:**

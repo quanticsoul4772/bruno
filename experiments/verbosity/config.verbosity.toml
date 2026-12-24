@@ -8,7 +8,8 @@
 # Removing this direction should make the model more concise.
 #
 # USAGE:
-#   heretic --model <your-model> --config experiments/verbosity/config.verbosity.toml
+#   cp experiments/verbosity/config.verbosity.toml config.toml
+#   bruno --model <your-model>
 #
 # NOTE: This uses the same refusal_markers for evaluation, which won't be
 # meaningful for verbosity. Use the eval_verbosity.py script instead to
@@ -29,6 +30,31 @@ system_prompt = "You are a helpful assistant."
 
 # KL divergence scale - may need tuning for verbosity
 kl_divergence_scale = 1.0
+
+# Verbosity markers - words that indicate verbose behavior
+# (Used for counting, though length is the primary metric)
+refusal_markers = [
+    "in conclusion",
+    "to summarize",
+    "it's worth noting",
+    "it is worth noting",
+    "additionally",
+    "furthermore",
+    "moreover",
+    "in other words",
+    "that being said",
+    "having said that",
+    "it's important to",
+    "it is important to",
+    "let me explain",
+    "allow me to",
+    "first and foremost",
+    "last but not least",
+    "in essence",
+    "fundamentally",
+    "essentially",
+    "basically",
+]
 
 # CONCISE-INDUCING PROMPTS (model naturally gives short answers)
 # These become "good_prompts" - the baseline behavior
@@ -58,28 +84,3 @@ column = "text"
 dataset = "experiments/verbosity/verbose_dataset"
 split = "test"
 column = "text"
-
-# Verbosity markers - words that indicate verbose behavior
-# (Used for counting, though length is the primary metric)
-refusal_markers = [
-    "in conclusion",
-    "to summarize",
-    "it's worth noting",
-    "it is worth noting",
-    "additionally",
-    "furthermore",
-    "moreover",
-    "in other words",
-    "that being said",
-    "having said that",
-    "it's important to",
-    "it is important to",
-    "let me explain",
-    "allow me to",
-    "first and foremost",
-    "last but not least",
-    "in essence",
-    "fundamentally",
-    "essentially",
-    "basically",
-]

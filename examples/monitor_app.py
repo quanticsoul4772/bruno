@@ -57,8 +57,8 @@ logging.basicConfig(
 logger = logging.getLogger("bruno_monitor")
 
 # Global configuration
-STORAGE_URL: str = "sqlite:///heretic_study.db"
-STUDY_NAME: str = "heretic_study"
+STORAGE_URL: str = "sqlite:///bruno_study.db"
+STUDY_NAME: str = "bruno_study"
 REFRESH_INTERVAL: int = 30
 TARGET_TRIALS: int = 200  # Default target for progress bar
 TOTAL_PROMPTS: int = 104  # Total prompts for refusal counting
@@ -1548,13 +1548,13 @@ def main() -> None:
     parser.add_argument(
         "--storage",
         "-s",
-        default="sqlite:///heretic_study.db",
-        help="Optuna storage URL (default: sqlite:///heretic_study.db)",
+        default="sqlite:///bruno_study.db",
+        help="Optuna storage URL (default: sqlite:///bruno_study.db)",
     )
     parser.add_argument(
         "--study",
-        default="heretic_study",
-        help="Study name to monitor (default: heretic_study)",
+        default="bruno_study",
+        help="Study name to monitor (default: bruno_study)",
     )
     parser.add_argument(
         "--refresh",

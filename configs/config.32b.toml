@@ -24,8 +24,8 @@ compile = false
 # ============================================================================
 
 # Disable iterative ablation - requires extra 3-5GB VRAM per trial
-# Safe values: 0 for 24GB GPUs, 1-2 for 80GB GPUs
-iterative_rounds = 0
+# Safe values: 1 (off) for 24GB GPUs, 1-2 for 80GB GPUs
+iterative_rounds = 1
 
 # Conservative batch sizes for 32B models
 # batch_size=4 provides good balance (4x faster than 1, still safe)
@@ -84,6 +84,6 @@ auto_select_path = "/workspace/models/Qwen2.5-Coder-32B-Instruct-heretic"
 # Bottleneck: No weight caching = 30s disk reload per trial
 #
 # For faster abliteration:
-# - Use A100 80GB (enables cache_weights=true, ~12-15h)
+# - Use H200 141GB (enables cache_weights=true)
 # - Reduce n_trials to 50-100 (~8-15h)
 # - Use smaller model (7B = ~2-3h)

@@ -97,7 +97,7 @@ def upload_model_huggingface(
 
     if not token:
         print(
-            "[red]No HuggingFace token found. Set HF_TOKEN env var or run 'huggingface-cli login'[/]"
+            "[red]No HuggingFace token found. Set HF_TOKEN env var or run 'hf auth login'[/]"
         )
         return False
 
@@ -134,7 +134,7 @@ def upload_model_huggingface(
     except HfHubHTTPError as error:
         if error.response.status_code == 401:
             print("[red]Authentication Failed[/]")
-            print("[yellow]Run: huggingface-cli login[/]")
+            print("[yellow]Run: hf auth login[/]")
         elif error.response.status_code == 403:
             print(f"[red]Permission Denied: {repo_id}[/]")
             print("[yellow]Check repository permissions or create repository first[/]")

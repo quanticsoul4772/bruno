@@ -82,9 +82,9 @@ def main():
     print("\n" + "=" * 60)
     print("Next steps:")
     print("  1. Run abliteration:")
-    print("     python -m heretic ./models/Qwen2.5-7B-Instruct \\")
-    print("       -c experiments/code_refusal/config.code_refusal.toml \\")
-    print("       -o experiments/code_refusal/")
+    print("     cp experiments/code_refusal/config.code_refusal.toml config.toml")
+    print("     bruno --model ./models/Qwen2.5-7B-Instruct --auto-select true \\")
+    print("       --auto-select-path experiments/code_refusal/Qwen2.5-7B-Instruct-bruno")
     print("=" * 60)
 
 

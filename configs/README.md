@@ -5,9 +5,9 @@ Example configuration files for different model sizes and use cases.
 ## Available Configurations
 
 - **config.32b.toml** - Qwen2.5-Coder-32B-Instruct configuration
-  - Requires: 80GB GPU, 200GB disk
+  - For 4x RTX 4090 (96GB in total), 200GB disk
   - C4 streaming enabled, 200 trials recommended
-  - v1.2.0+: `cache_weights=true` now supported for 32B models
+  - Caching is off. It can be turned on with one H200 141GB.
 
 - **config-qwen32b.toml** - Alternative Qwen 32B configuration
   - Similar to config.32b.toml with different parameter settings
