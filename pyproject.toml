@@ -33,6 +33,7 @@ dependencies = [
     "optuna>=4.5.0",
     "pydantic-settings>=2.15.0",
     "questionary>=2.1.1",
+    "requests>=2.32.0",
     "rich>=14.1.0",
     "transformers>=5.15.0",  # 4.48.2 required for Moonlight-16B, 4.55+ for other models
     "click>=8.1.8",  # Match ddgs requirement
