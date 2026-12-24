@@ -210,25 +210,64 @@ class TestRunBatchSizeDetermination:
 class TestCommandLineArguments:
     """Test command line argument handling."""
 
-    def test_model_argument_injection(self):
-        """Test that a bare argument is treated as --model."""
-        import sys
+    @pytest.mark.parametrize("command", [[], ["abliterate"], ["show-config"]])
+    @pytest.mark.parametrize(
+        "args",
+        [
+            ["org/tiny", "--n-trials", "5"],
+            ["--n-trials", "5", "org/tiny"],
+            ["org/tiny", "--n-trials=5"],
+            ["--n-trials=5", "org/tiny"],
+            ["--model=org/tiny", "--n-trials", "5"],
+            ["--model", "org/tiny", "--n-trials=5"],
+        ],
+    )
+    def test_model_and_options_in_any_order(self, monkeypatch, command, args):
+        """A run and show-config read the same settings."""
+        from bruno.cli import cli
 
-        # Simulate: heretic my-model
-        original_argv = sys.argv.copy()
+        monkeypatch.setattr("sys.argv", ["bruno", *command, *args])
+        with (
+            patch(
+                "bruno.main.log_effective_settings", side_effect=KeyboardInterrupt
+            ) as run,
+            patch("bruno.config_verify.print_config_summary") as show,
+        ):
+            cli(standalone_mode=False)
+        settings = (run.call_args or show.call_args).args[0]
+        assert (settings.model, settings.n_trials) == ("org/tiny", 5)
 
-        try:
-            sys.argv = ["heretic", "my-model"]
+    @pytest.mark.parametrize("command", [[], ["show-config"]])
+    @pytest.mark.parametrize(
+        ("args", "leftover"),
+        [
+            (["--model=org/tiny", "--system-prompt", "be", "brief"], "brief"),
+            (["--model", "org/tiny", "org/other"], "org/other"),
+            (["org/other", "--model", "org/tiny"], "org/other"),
+            (["--n-trials=5", "org/tiny", "--auto-select", "true"], "org/tiny"),
+        ],
+    )
+    def test_leftover_word_is_named(self, monkeypatch, capsys, command, args, leftover):
+        """A word that belongs to no option stops the command."""
+        from bruno.cli import cli
 
-            # The logic checks: even number of args, last doesn't start with -
-            # Then it inserts --model before the last argument
-            assert len(sys.argv) % 2 == 0
-            assert not sys.argv[-1].startswith("-")
+        monkeypatch.setattr("sys.argv", ["bruno", *command, *args])
+        with pytest.raises(SystemExit):
+            cli(standalone_mode=False)
+        assert f"unrecognized arguments: {leftover}" in capsys.readouterr().err
 
-            # This should insert --model
-            if len(sys.argv) % 2 == 0 and not sys.argv[-1].startswith("-"):
-                sys.argv.insert(-1, "--model")
+    @pytest.mark.parametrize("command", [[], ["show-config"]])
+    @pytest.mark.parametrize("args", [[""], ["--model", ""], ["--n-trials=5", ""]])
+    def test_empty_model_is_refused(self, monkeypatch, capsys, command, args):
+        """The model can be empty if a script passes an empty variable."""
+        from bruno.cli import cli
 
-            assert sys.argv == ["heretic", "--model", "my-model"]
-        finally:
-            sys.argv = original_argv
+        monkeypatch.setattr("sys.argv", ["bruno", *command, *args])
+        with patch("bruno.main.log_effective_settings", side_effect=KeyboardInterrupt):
+            try:
+                cli(standalone_mode=False)
+            except SystemExit as error:
+                assert error.code == 1
+        assert "model: String should have at least 1 character" in (
+            capsys.readouterr().out
+        )

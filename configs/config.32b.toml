@@ -31,7 +31,7 @@ iterative_rounds = 1
 # batch_size=4 provides good balance (4x faster than 1, still safe)
 batch_size = 4
 
-# Cap auto-detection to prevent OOM
+# Only used if batch_size is 0
 max_batch_size = 16
 
 # ============================================================================

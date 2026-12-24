@@ -102,7 +102,7 @@ class TestValidationReport:
         assert report.refusal_reduction_pct == pytest.approx(75.0)  # 75% improvement
         assert report.kl_divergence_increase == 0.5
         assert report.mmlu_change == pytest.approx(-0.02)  # 0.68 - 0.70
-        assert report.capability_preserved is True  # KL < 1.0, MMLU drop < 5%
+        assert report.capability_preserved is True  # KL <= 1.0, MMLU drop < 5%
 
     def test_report_capability_not_preserved_high_kl(self):
         """Test capability_preserved is False when KL is too high."""
@@ -132,6 +132,36 @@ class TestValidationReport:
         report.compute_improvements()
 
         assert report.capability_preserved is False
+
+    @pytest.mark.parametrize(
+        ("limit", "kl", "preserved"),
+        [
+            (0.3, 0.3, True),
+            (0.3, 0.5, False),
+            (float("inf"), 0.5, True),
+            (float("inf"), 1.5, False),
+        ],
+    )
+    def test_capability_follows_the_kl_limit(self, tmp_path, limit, kl, preserved):
+        """Test that the verdict uses the limit, also for a loaded report."""
+        from bruno.config import Settings
+        from bruno.validation import (
+            AbliterationValidator,
+            ValidationMetrics,
+            ValidationReport,
+        )
+
+        settings = Settings(
+            model="test-model", max_kl_divergence=limit, run_mmlu_validation=False
+        )
+        validator = AbliterationValidator(settings, MagicMock(), MagicMock())
+        validator.baseline = ValidationMetrics(8, 0.8, 10, 0.0)
+        validator.post_abliteration = ValidationMetrics(0, 0.0, 10, kl)
+        report = validator.get_report()
+        assert report.capability_preserved is preserved
+        report.save(tmp_path / "report.json")
+        loaded = ValidationReport.load(tmp_path / "report.json")
+        assert loaded.capability_preserved is preserved
 
     def test_report_capability_not_preserved_mmlu_drop(self):
         """Test capability_preserved is False when MMLU drops too much."""

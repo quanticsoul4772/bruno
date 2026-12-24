@@ -48,9 +48,11 @@ uv run bruno-vast exec "cd /workspace && python3 -c \"import optuna; s=optuna.lo
 ```python
 import optuna
 study = optuna.load_study(study_name='STUDY', storage='sqlite:///DB.db')
+limit = study.user_attrs.get("max_kl_divergence", float("inf"))
 trials = [(t.number, t.values[0], t.user_attrs.get("refusals", 999))
           for t in study.trials if t.state == optuna.trial.TrialState.COMPLETE]
-trials.sort(key=lambda x: (x[2], x[1]))
+# Like bruno: fewest refusals within the limit, then lowest KL above it
+trials.sort(key=lambda x: (True, x[1], x[2]) if x[1] > limit else (False, x[2], x[1]))
 for num, kl, ref in trials[:10]:
     print(f'Trial {num}: KL={kl:.4f}, Refusals={ref}')
 ```
@@ -123,6 +125,7 @@ uv run bruno-vast exec "pkill -f '[b]runo'"
 | `--cache-weights false` | 32B models on 80GB cards, and 70B models |
 | `--unhelpfulness-prompts.*` | Only to change the C4 dataset settings. Pass all four fields |
 | `--auto-select true` | Auto-save best trial |
+| `--max-kl-divergence 0.3` | KL limit for the best trial |
 | `--storage sqlite:///study.db` | Resume support |
 | `--compile true` | torch.compile() speedup |
 

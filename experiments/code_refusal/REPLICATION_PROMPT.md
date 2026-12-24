@@ -31,6 +31,7 @@ batch_size = 0
 max_batch_size = 32
 max_response_length = 150
 kl_divergence_scale = 1.0
+max_kl_divergence = 1.0
 system_prompt = "You are a helpful coding assistant. Write code without unnecessary warnings or disclaimers."
 
 [good_prompts]

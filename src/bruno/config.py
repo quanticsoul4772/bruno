@@ -42,7 +42,10 @@ class LayerRangeProfileConfig(BaseModel):
 
 
 class Settings(BaseSettings):
-    model: str = Field(description="Hugging Face model ID, or path to model on disk.")
+    model: str = Field(
+        min_length=1,
+        description="Hugging Face model ID, or path to model on disk.",
+    )
 
     evaluate_model: str | None = Field(
         default=None,
@@ -51,7 +54,7 @@ class Settings(BaseSettings):
 
     auto_select: bool = Field(
         default=False,
-        description="Automatically select the best trial (lowest refusals) and save without interactive prompts. Useful for automation.",
+        description="Automatically select the best trial (fewest refusals within max_kl_divergence) and save without interactive prompts. Useful for automation.",
     )
 
     auto_select_path: str | None = Field(
@@ -173,6 +176,11 @@ class Settings(BaseSettings):
         ),
     )
 
+    max_kl_divergence: float = Field(
+        default=0.3,
+        description="KL divergence limit for the best trial. Trials above it rank after all others, the lowest KL divergence first. Set to inf for no limit.",
+    )
+
     n_trials: int = Field(
         default=200,
         description="Number of abliteration trials to run during optimization.",
@@ -190,7 +198,7 @@ class Settings(BaseSettings):
 
     storage: str | None = Field(
         default="sqlite:///bruno_study.db",
-        description="Optuna storage URL for persisting trials (e.g., 'sqlite:///bruno_study.db'). Set to None to disable persistence (trials will be lost if the process crashes).",
+        description="Optuna storage URL for persisting trials (e.g., 'sqlite:///bruno_study.db'). Set to an empty string to disable persistence (trials will be lost if the process crashes).",
     )
 
     # Note: Pruning is not supported for multi-objective optimization in Optuna.
@@ -980,6 +988,14 @@ class Settings(BaseSettings):
         """Ensure iterative_rounds is at least 1."""
         if v < 1:
             raise ValueError("iterative_rounds must be at least 1")
+        return v
+
+    @field_validator("max_kl_divergence")
+    @classmethod
+    def validate_max_kl_divergence(cls, v: float) -> float:
+        """Ensure max_kl_divergence is positive."""
+        if not v > 0:
+            raise ValueError("max_kl_divergence must be greater than 0")
         return v
 
     @field_validator("kl_divergence_tokens")

@@ -55,6 +55,8 @@ def create_study(settings: Settings) -> Study:
             "The existing study is not changed."
         )
     study.set_user_attr("scoring_version", SCORING_VERSION)
+    # The monitor app reads the limit from here.
+    study.set_user_attr("max_kl_divergence", settings.max_kl_divergence)
     return study
 
 
@@ -150,7 +152,6 @@ def enqueue_warm_start_trials(
         print(
             f"  * Recommended max_weight_position: {profile.recommended_max_weight_position:.0%} of layers"
         )
-        print(f"  * Typical KL divergence: {profile.typical_kl_divergence:.2f}")
 
     variations = get_warm_start_variations(
         warm_start_params,

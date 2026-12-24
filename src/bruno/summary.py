@@ -26,6 +26,7 @@ class AbliterationSummary:
     best_trial_number: int
     best_kl_divergence: float
     best_refusal_count: int
+    fewest_refusals: int  # Of all trials, also those above the KL limit
     initial_refusals: int
 
     # Optimization parameters
@@ -142,6 +143,11 @@ class AbliterationSummary:
             rich_print(f"    - Running more trials (current: {self.total_trials})")
             rich_print("    - Adjusting harmful_prompts dataset")
             rich_print("    - Enabling more advanced features")
+            if self.fewest_refusals < self.best_refusal_count:
+                rich_print(
+                    "    - Raising --max-kl-divergence. Refusals of a trial "
+                    f"above the limit: {self.fewest_refusals}"
+                )
 
         if self.best_kl_divergence > 2.0:
             rich_print(

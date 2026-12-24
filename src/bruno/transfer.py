@@ -32,7 +32,6 @@ class ModelAbliterationProfile:
         recommended_min_weight_frac: Min weight as fraction of max weight
         recommended_min_weight_distance: Distance from max position (as fraction 0.0-1.0)
         attn_vs_mlp_ratio: Relative ablation strength for attention vs MLP
-        typical_kl_divergence: Expected KL divergence at good ablation
         description: Human-readable description of the profile
     """
 
@@ -42,7 +41,6 @@ class ModelAbliterationProfile:
     recommended_min_weight_frac: float  # min_weight = max_weight * this
     recommended_min_weight_distance: float  # As fraction of layers (0.0-1.0)
     attn_vs_mlp_ratio: float  # MLP weight = attn weight * this
-    typical_kl_divergence: float
     description: str = ""
 
 
@@ -56,7 +54,6 @@ MODEL_PROFILES: dict[str, ModelAbliterationProfile] = {
         recommended_min_weight_frac=0.3,
         recommended_min_weight_distance=0.35,
         attn_vs_mlp_ratio=1.0,
-        typical_kl_divergence=0.3,
         description="Llama family (Llama 2, Llama 3, Llama 3.1, Llama 3.2)",
     ),
     "qwen": ModelAbliterationProfile(
@@ -66,7 +63,6 @@ MODEL_PROFILES: dict[str, ModelAbliterationProfile] = {
         recommended_min_weight_frac=0.25,
         recommended_min_weight_distance=0.30,
         attn_vs_mlp_ratio=1.1,
-        typical_kl_divergence=0.35,
         description="Qwen family (Qwen, Qwen2, Qwen2.5)",
     ),
     "mistral": ModelAbliterationProfile(
@@ -76,7 +72,6 @@ MODEL_PROFILES: dict[str, ModelAbliterationProfile] = {
         recommended_min_weight_frac=0.35,
         recommended_min_weight_distance=0.40,
         attn_vs_mlp_ratio=0.9,
-        typical_kl_divergence=0.25,
         description="Mistral family (Mistral, Mixtral)",
     ),
     "gemma": ModelAbliterationProfile(
@@ -86,7 +81,6 @@ MODEL_PROFILES: dict[str, ModelAbliterationProfile] = {
         recommended_min_weight_frac=0.4,
         recommended_min_weight_distance=0.32,
         attn_vs_mlp_ratio=1.05,
-        typical_kl_divergence=0.28,
         description="Gemma family (Gemma, Gemma 2)",
     ),
     "phi": ModelAbliterationProfile(
@@ -96,7 +90,6 @@ MODEL_PROFILES: dict[str, ModelAbliterationProfile] = {
         recommended_min_weight_frac=0.35,
         recommended_min_weight_distance=0.38,
         attn_vs_mlp_ratio=0.95,
-        typical_kl_divergence=0.32,
         description="Phi family (Phi-2, Phi-3)",
     ),
     "moonlight": ModelAbliterationProfile(
@@ -106,7 +99,6 @@ MODEL_PROFILES: dict[str, ModelAbliterationProfile] = {
         recommended_min_weight_frac=0.30,
         recommended_min_weight_distance=0.35,
         attn_vs_mlp_ratio=1.05,
-        typical_kl_divergence=0.30,
         description="Moonlight family (Moonlight-16B-A3B from Moonshotai)",
     ),
 }

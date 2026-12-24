@@ -33,7 +33,6 @@ but the phase modules provide cleaner interfaces for testing and extension.
 
 import math
 import os
-import sys
 import time
 import warnings
 from collections.abc import Sequence
@@ -140,16 +139,6 @@ def run():
     # TODO: Implement ensure_clean_cache() in future version
     # from .hf_utils import ensure_clean_cache
     # ensure_clean_cache(verbose=True)
-
-    if (
-        # An odd number of arguments have been passed (argv[0] is the program name),
-        # so that after accounting for "--param VALUE" pairs, there is one left over.
-        len(sys.argv) % 2 == 0
-        # The leftover argument is a parameter value rather than a flag (such as "--help").
-        and not sys.argv[-1].startswith("-")
-    ):
-        # Assume the last argument is the model.
-        sys.argv.insert(-1, "--model")
 
     try:
         settings = Settings()
@@ -1512,15 +1501,15 @@ def run():
     # Run optimization loop using phase module
     run_optimization(study, objective, settings.n_trials)
 
-    # Sort by refusals (primary), then by KL divergence (secondary) to break ties.
-    # This ensures we pick the trial with lowest KL when multiple trials have 0 refusals.
-    best_trials = sorted(
-        study.best_trials,
-        key=lambda trial: (
-            trial.user_attrs["refusals"],
-            trial.user_attrs["kl_divergence"],
-        ),
-    )
+    def rank(trial: FrozenTrial) -> tuple[bool, float, float]:
+        """Fewest refusals first within the KL limit, lowest KL first above it."""
+        refusals = trial.user_attrs["refusals"]
+        kl_divergence = trial.user_attrs["kl_divergence"]
+        if kl_divergence > settings.max_kl_divergence:
+            return True, kl_divergence, refusals
+        return False, refusals, kl_divergence
+
+    best_trials = sorted(study.best_trials, key=rank)
 
     choices = [
         Choice(
@@ -1577,13 +1566,23 @@ def run():
     print("[bold green]Optimization finished![/]")
     print()
 
+    if best_trials and (
+        best_trials[0].user_attrs["kl_divergence"] > settings.max_kl_divergence
+    ):
+        print(
+            f"[yellow]No trial is within the KL divergence limit of {settings.max_kl_divergence}. "
+            f"The lowest is {best_trials[0].user_attrs['kl_divergence']:.4f}. "
+            "The model may be damaged.[/]"
+        )
+        print()
+
     # Auto-select mode: automatically pick best trial and save without prompts
     if settings.auto_select:
         if not best_trials:
             print("[red]No Pareto-optimal trials found. Cannot auto-select.[/]")
             return
 
-        # Select the best trial (first one = lowest refusals)
+        # The first trial is the best one
         trial = best_trials[0]
         print(
             f"[cyan]Auto-selecting trial {trial.user_attrs['index']} "
@@ -1680,6 +1679,7 @@ def run():
             best_trial_number=trial.user_attrs["index"],
             best_kl_divergence=trial.user_attrs["kl_divergence"],
             best_refusal_count=trial.user_attrs["refusals"],
+            fewest_refusals=min(t.user_attrs["refusals"] for t in best_trials),
             initial_refusals=evaluator.base_refusals,
             best_parameters=trial.params,
             total_errors_suppressed=error_tracker.count(),
@@ -1696,6 +1696,8 @@ def run():
             "The following trials resulted in Pareto optimal combinations of refusals and KL divergence. "
             "After selecting a trial, you will be able to save the model, upload it to Hugging Face, "
             "or chat with it to test how well it works. You can return to this menu later to select a different trial. "
+            f"Trials within the KL divergence limit of {settings.max_kl_divergence} come first, the fewest refusals at the top. "
+            "Trials above it follow, the lowest KL divergence at the top. "
             "[yellow]Note that KL divergence values above 1 usually indicate significant damage to the original model's capabilities.[/]"
         )
     )

@@ -50,6 +50,10 @@ refusal_check_tokens = 30
 # This is used to ensure balanced co-optimization of KL divergence and refusal count.
 kl_divergence_scale = 1.0
 
+# KL divergence limit for the best trial, which is the one with the fewest refusals.
+# Trials above the limit rank after all others. Set to inf for no limit.
+max_kl_divergence = 0.3
+
 # Number of abliteration trials to run during optimization.
 n_trials = 200
 

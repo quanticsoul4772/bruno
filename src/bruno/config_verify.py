@@ -69,6 +69,7 @@ def log_effective_settings(settings: "Settings") -> None:
     print(f"  * Model: [bold]{str(settings.model)}[/]")
     print(f"  * Trials: {str(settings.n_trials)}")
     print(f"  * Study: {str(settings.study_name)}")
+    print(f"  * KL divergence limit: {str(settings.max_kl_divergence)}")
 
     # Feature flags - these are the ones that caused silent failures
     features = []
@@ -249,6 +250,7 @@ def print_config_summary(settings: "Settings") -> None:
     print(f"  storage: {settings.storage}")
     print(f"  batch_size: {settings.batch_size} (0 = auto)")
     print(f"  max_batch_size: {settings.max_batch_size}")
+    print(f"  max_kl_divergence: {settings.max_kl_divergence}")
     print()
 
     # Feature flags

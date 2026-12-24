@@ -41,8 +41,6 @@ Bruno will also log at startup whether config.toml was found and warn if TOML va
 
 Settings cascade: **CLI > Environment > config.toml > Defaults**
 
-**Important:** CLI default values (including `None`) override config.toml!
-
-Best practice: Either pass ALL settings via CLI, OR use config.toml with no conflicting CLI args.
+Only options given on the command line override config.toml. Default values do not.
 
 See `config.default.toml` for all available settings and documentation.

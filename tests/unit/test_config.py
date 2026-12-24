@@ -124,6 +124,22 @@ def test_settings_kl_divergence_scale():
     assert settings.kl_divergence_scale == 2.5
 
 
+def test_default_kl_limit():
+    """Test the default limit for the best trial."""
+    from bruno.config import Settings
+
+    assert Settings(model="test").max_kl_divergence == 0.3
+
+
+@pytest.mark.parametrize("limit", [0, -1, float("nan")])
+def test_kl_limit_must_be_positive(limit):
+    """Test that a limit no trial can meet is refused."""
+    from bruno.config import Settings
+
+    with pytest.raises(ValidationError):
+        Settings(model="test", max_kl_divergence=limit)
+
+
 def test_settings_max_response_length():
     """Test max response length configuration."""
     from bruno.config import Settings

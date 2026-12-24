@@ -82,6 +82,17 @@ def upload_from_menu(run_to_end, capsys):
     return upload_from_menu
 
 
+def make_trials(scores):
+    """Each score is a KL divergence and a number of refusals."""
+    return [
+        MagicMock(
+            user_attrs={**OTHER_TRIAL, "kl_divergence": kl, "refusals": refusals},
+            params={},
+        )
+        for kl, refusals in scores
+    ]
+
+
 def make_report(baseline_refusals=8):
     def metrics(refusals, kl, mmlu):
         return ValidationMetrics(
@@ -144,7 +155,7 @@ def test_card_has_only_the_benchmarks_of_its_trial(other_trial, upload_from_menu
 
 def test_card_shows_mmlu_in_percent():
     card = get_readme_intro(
-        MagicMock(model="org/tiny"),
+        MagicMock(model="org/tiny", max_kl_divergence=0.3),
         MagicMock(user_attrs=OTHER_TRIAL),
         8,
         [],
@@ -155,9 +166,16 @@ def test_card_shows_mmlu_in_percent():
     assert "> 88.0% capability preserved | 100.0% refusals removed" in card
 
 
+@pytest.mark.parametrize(("kl", "note"), [(0.3, "good"), (0.5, "moderate")])
+def test_card_follows_the_kl_limit(kl, note):
+    trial = make_trials([(kl, 0)])[0]
+    settings = MagicMock(model="org/tiny", max_kl_divergence=0.3)
+    assert f"{kl:.2f} *({note})*" in get_readme_intro(settings, trial, 8, [])
+
+
 def test_card_has_no_score_if_the_model_never_refused():
     card = get_readme_intro(
-        MagicMock(model="org/tiny"),
+        MagicMock(model="org/tiny", max_kl_divergence=0.3),
         MagicMock(user_attrs=OTHER_TRIAL),
         0,
         [],
@@ -175,6 +193,7 @@ def test_card_has_no_score_if_the_model_never_refused():
         (8, 2, "Refusals: 2/8 (75.0% reduction)"),
         (0, 0, "Check that bad_evaluation_prompts has harmful prompts"),
         (8, 2, "Low refusal reduction"),
+        (8, 2, "Refusals of a trial above the limit: 1"),
     ],
 )
 def test_summary_shows_refusals(initial, best, expected, capsys):
@@ -189,6 +208,7 @@ def test_summary_shows_refusals(initial, best, expected, capsys):
         best_trial_number=1,
         best_kl_divergence=0.1,
         best_refusal_count=best,
+        fewest_refusals=min(best, 1),
         initial_refusals=initial,
         best_parameters={},
     ).print_report()
@@ -222,3 +242,40 @@ def test_message_after_repeated_out_of_memory(run_to_end, capsys, storage, expec
     with pytest.raises(BatchSizeError):
         run_to_end(trials={"n_trials": 4, "on_score": on_score}, storage=storage)
     assert expected in " ".join(capsys.readouterr().out.split())
+
+
+@pytest.mark.parametrize(
+    ("scores", "limit", "picked"),
+    [
+        ([(0.9, 0), (0.3, 4), (0.1, 9)], 0.3, (0.3, 4)),
+        ([(0.2, 4), (0.1, 4)], 0.3, (0.1, 4)),
+        ([(0.9, 0), (0.5, 4)], 0.3, (0.5, 4)),
+        ([(0.302, 4)], 0.3, (0.302, 4)),
+        ([(0.1, 9), (0.9, 0)], float("inf"), (0.9, 0)),
+    ],
+)
+def test_auto_select_respects_the_kl_limit(run_to_end, capsys, scores, limit, picked):
+    """Each score is a KL divergence and a number of refusals."""
+    run_to_end(
+        trials={"best_trials": make_trials(scores)},
+        auto_select=True,
+        max_kl_divergence=limit,
+    )
+    output = " ".join(capsys.readouterr().out.split())
+    assert f"Refusals: {picked[1]}, KL divergence: {picked[0]:.2f})" in output
+    warning = f"The lowest is {picked[0]:.4f}. The model may be damaged."
+    assert (warning in output) == (picked[0] > limit)
+
+
+def test_menu_lists_trials_within_the_kl_limit_first(run_to_end):
+    scores = [(0.9, 0), (0.1, 9), (0.5, 2), (0.3, 4)]
+    with patch("bruno.main.Choice") as choice:
+        run_to_end(menu=[None], trials={"best_trials": make_trials(scores)})
+    titles = [call.kwargs["title"] for call in choice.call_args_list[:4]]
+    kls = [title.split("KL divergence: ")[1] for title in titles]
+    assert kls == ["0.30", "0.10", "0.50", "0.90"]
+
+
+def test_auto_select_without_finished_trials(run_to_end, capsys):
+    run_to_end(trials={"best_trials": []}, auto_select=True)
+    assert "Cannot auto-select" in capsys.readouterr().out

@@ -492,6 +492,7 @@ class TestGetReadmeIntro:
         from bruno.utils import get_readme_intro
 
         mock_settings = MagicMock()
+        mock_settings.max_kl_divergence = 0.3
         mock_settings.model = "test-org/test-model"
 
         mock_trial = MagicMock()

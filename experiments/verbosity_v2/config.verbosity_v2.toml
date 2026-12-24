@@ -12,6 +12,9 @@ n_trials = 50
 batch_size = 0
 max_batch_size = 32
 
+# Within this KL divergence, the trial with the fewest refusals is the best one
+max_kl_divergence = 1.0
+
 # Refusal markers - for verbosity, we're not looking for refusals
 # but we can detect padding patterns
 refusal_markers = [
