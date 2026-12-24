@@ -36,7 +36,7 @@ import os
 import sys
 import time
 import warnings
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from importlib.metadata import version
 from pathlib import Path
 
@@ -92,12 +92,14 @@ from .model import (
     Model,
 )
 from .phases import (
-    apply_helpfulness_orthogonalization,
+    build_protected_basis,
     create_study,
     enqueue_warm_start_trials,
+    extract_helpfulness_direction,
     extract_refusal_directions,
     extract_sacred_directions,
     load_datasets,
+    protect_directions,
     run_optimization,
     save_model_local,
     upload_model_huggingface,
@@ -757,7 +759,7 @@ def run():
     del good_residuals, bad_residuals
     empty_cache()
 
-    # Apply helpfulness orthogonalization if enabled
+    # Extract the helpfulness direction to protect, if enabled
     # NOTE: This creates NEW residuals from helpful_prompts/unhelpful_prompts,
     # but we've already freed the old residuals above so memory is available.
     if (
@@ -765,13 +767,12 @@ def run():
         and datasets.helpful_prompts
         and datasets.unhelpful_prompts
     ):
-        direction_result = apply_helpfulness_orthogonalization(
+        direction_result = extract_helpfulness_direction(
             model=model,
             result=direction_result,
             helpful_prompts=datasets.helpful_prompts,
             unhelpful_prompts=datasets.unhelpful_prompts,
         )
-        refusal_directions = direction_result.refusal_directions
 
     # Sacred Direction Preservation using phase module
     if (
@@ -786,8 +787,43 @@ def run():
             sacred_baseline_prompts=datasets.sacred_baseline_prompts,
             settings=settings,
         )
-        refusal_directions = direction_result.refusal_directions
-        refusal_directions_multi = direction_result.refusal_directions_multi
+
+    # Every ablation path uses one of these direction sets, so protect all of them.
+    # The model also keeps the basis: iterative ablation re-extracts directions in
+    # each trial, and MPOA rescaling, global scope and circuits need it per layer.
+    protected_basis = build_protected_basis(direction_result)
+    model.protected_basis = protected_basis
+    if protected_basis is not None:
+        refusal_directions = protect_directions(
+            "Mean-difference directions", refusal_directions, protected_basis
+        )
+        if refusal_directions_multi is not None:
+            refusal_directions_multi = protect_directions(
+                "PCA directions", refusal_directions_multi, protected_basis
+            )
+        if supervised_directions is not None:
+            supervised_directions = protect_directions(
+                "Supervised directions", supervised_directions, protected_basis
+            )
+        if concept_cone_result is not None:
+            concept_cone_result = replace(
+                concept_cone_result,
+                cones=[
+                    replace(
+                        cone,
+                        directions=protect_directions(
+                            f"Concept cone {cone.cluster_id}",
+                            cone.directions,
+                            protected_basis,
+                        ),
+                    )
+                    for cone in concept_cone_result.cones
+                ],
+            )
+        if compliance_direction is not None:
+            compliance_direction = protect_directions(
+                "Compliance direction", compliance_direction, protected_basis
+            )
 
     # Log MPOA status prominently since it's a key setting that can be silently disabled
     if settings.use_mpoa:

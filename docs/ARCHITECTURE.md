@@ -62,13 +62,15 @@ print(f"Loaded {len(datasets.bad_prompts)} bad prompts")
 
 **Module**: `phases/direction_extraction.py`
 
-**Purpose**: Extract refusal directions and apply orthogonalizations.
+**Purpose**: Extract refusal directions and the directions that ablation must preserve.
 
 **Exports**:
 - `DirectionExtractionResult` - Dataclass with extracted directions
 - `extract_refusal_directions(model, good_prompts, bad_prompts, settings)` - Main extraction
-- `apply_helpfulness_orthogonalization(model, result, helpful_prompts, unhelpful_prompts)` - Helpfulness orthogonalization
-- `extract_sacred_directions(model, result, sacred_prompts, sacred_baseline_prompts, settings)` - Sacred direction preservation
+- `extract_helpfulness_direction(model, result, helpful_prompts, unhelpful_prompts)` - Helpfulness direction to protect
+- `extract_sacred_directions(model, result, sacred_prompts, sacred_baseline_prompts, settings)` - Capability directions to protect
+- `build_protected_basis(result)` - One orthonormal basis per layer covering both
+- `protect_directions(name, directions, basis)` - Remove that basis from a direction set
 
 **DirectionExtractionResult Fields**:
 ```python
@@ -78,13 +80,18 @@ class DirectionExtractionResult:
     use_multi_direction: bool            # Whether to use multi-direction ablation
     refusal_directions_multi: Tensor | None  # Shape: (n_layers, n_components, hidden_dim)
     direction_weights: list[float] | None    # Weights for each direction component
-    helpfulness_direction: Tensor | None     # Helpfulness direction (for reference)
-    sacred_directions_result: SacredDirectionResult | None  # Sacred direction result
+    helpfulness_direction: Tensor | None     # Protected by build_protected_basis()
+    sacred_directions_result: SacredDirectionResult | None  # Protected by build_protected_basis()
 ```
 
 **Usage**:
 ```python
-from bruno.phases import extract_refusal_directions, apply_helpfulness_orthogonalization
+from bruno.phases import (
+    build_protected_basis,
+    extract_helpfulness_direction,
+    extract_refusal_directions,
+    protect_directions,
+)
 
 # Extract refusal directions
 good_residuals, bad_residuals, result = extract_refusal_directions(
@@ -94,13 +101,20 @@ good_residuals, bad_residuals, result = extract_refusal_directions(
     settings=settings,
 )
 
-# Apply helpfulness orthogonalization
+# Extract the helpfulness direction to protect
 if datasets.helpful_prompts:
-    result = apply_helpfulness_orthogonalization(
+    result = extract_helpfulness_direction(
         model=model,
         result=result,
         helpful_prompts=datasets.helpful_prompts,
         unhelpful_prompts=datasets.unhelpful_prompts,
+    )
+
+# Remove everything protected from the directions before ablating
+model.protected_basis = build_protected_basis(result)
+if model.protected_basis is not None:
+    refusal_directions = protect_directions(
+        "Refusal", result.refusal_directions, model.protected_basis
     )
 ```
 
@@ -235,8 +249,10 @@ BrunoError (base)
 │            ▼                                                    │
 │   ┌─────────────────┐                                           │
 │   │ 2. DIRECTION    │  extract_refusal_directions()             │
-│   │    EXTRACTION   │  apply_helpfulness_orthogonalization()    │
+│   │    EXTRACTION   │  extract_helpfulness_direction()          │
 │   │                 │  extract_sacred_directions()              │
+│   │                 │  build_protected_basis()                  │
+│   │                 │  protect_directions()                     │
 │   │                 │  → DirectionExtractionResult              │
 │   └────────┬────────┘                                           │
 │            │                                                    │

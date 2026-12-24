@@ -28,6 +28,7 @@ from .config import Settings
 from .constants import (
     CACHE_CLEAR_INTERVAL,
     EPSILON,
+    MIN_UNPROTECTED_FRACTION,
     NEAR_ZERO,
     SACRED_PCA_ALPHA,
     Memory,
@@ -64,6 +65,66 @@ def _should_clear_cache() -> bool:
         return mem_frac > Memory.GPU_CACHE_CLEAR_THRESHOLD_PCT / 100.0
     except Exception:
         return True  # Clear on error (safe default)
+
+
+def project_out_protected(
+    directions: Tensor, protected_basis: Tensor
+) -> tuple[Tensor, Tensor]:
+    """Remove the protected subspace from unit directions, layer by layer.
+
+    Args:
+        directions: Shape (n_layers, hidden_dim) or
+            (n_layers, n_components, hidden_dim)
+        protected_basis: Orthonormal rows per layer, shape
+            (n_layers, n_basis, hidden_dim). All-zero rows are ignored. A layer
+            with non-finite rows could not be measured, so its directions become
+            zero.
+
+    Returns:
+        Tuple of (projected, retained):
+            - projected: Same shape as directions, renormalized. A direction that
+              lies inside the protected span becomes zero, so ablating with it
+              leaves that layer unchanged.
+            - retained: Fraction of each direction's norm outside the span,
+              shape directions.shape[:-1]
+    """
+    single = directions.dim() == 2
+    original = directions.unsqueeze(1) if single else directions
+    basis = protected_basis.to(device=original.device, dtype=torch.float32)
+    unmeasured = ~torch.isfinite(basis).all(dim=(1, 2))
+    basis = torch.where(unmeasured[:, None, None], 0.0, basis)
+
+    def remove(vectors: Tensor) -> Tensor:
+        return vectors - (vectors @ basis.transpose(1, 2)) @ basis
+
+    unit = F.normalize(original.float(), p=2, dim=2)
+    remainder = remove(unit)
+    retained = remainder.norm(dim=2)
+    retained = torch.where(unmeasured[:, None], 0.0, retained)
+
+    # Renormalizing a small remainder amplifies rounding error, so project twice.
+    projected = F.normalize(remove(F.normalize(remainder, p=2, dim=2)), p=2, dim=2)
+    projected = torch.where(
+        (retained < MIN_UNPROTECTED_FRACTION).unsqueeze(2),
+        torch.zeros_like(projected),
+        projected,
+    ).to(directions.dtype)
+
+    if single:
+        return projected.squeeze(1), retained.squeeze(1)
+    return projected, retained
+
+
+def restore_protected(matrix: Tensor, protected_rows: Tensor, original: Tensor) -> None:
+    """Undo, in place, what an edit changed inside the protected span.
+
+    Args:
+        matrix: Edited weights whose first matrix dimension is the residual stream
+        protected_rows: Orthonormal rows of shape (n_basis, hidden_dim)
+        original: protected_rows @ weights, computed before the edit
+    """
+    drift = original - protected_rows @ matrix.float()
+    matrix.add_((protected_rows.T @ drift).to(matrix.dtype))
 
 
 @dataclass
@@ -712,6 +773,10 @@ class PCAExtractionResult:
 
 
 class Model:
+    # Per-layer basis from build_protected_basis(), shape
+    # (n_layers + 1, n_basis, hidden_dim). Every ablation method must preserve it.
+    protected_basis: Tensor | None = None
+
     def __init__(self, settings: Settings):
         self.settings = settings
 
@@ -1669,8 +1734,19 @@ class Model:
             layer_modified = False
 
             # Compute per-layer projector once per layer (outside component loop)
-            if global_projector is not None:
+            if global_projector is not None and self.protected_basis is None:
                 projector = global_projector
+            elif refusal_direction is not None:
+                # One direction edits every layer, so it has to be made orthogonal
+                # to the protected basis of each layer separately.
+                layer_direction, _ = project_out_protected(
+                    refusal_direction.unsqueeze(0),
+                    self.protected_basis[layer_index + 1].unsqueeze(0),
+                )
+                projector = torch.outer(layer_direction[0], layer_direction[0]).to(
+                    self.model.dtype
+                )
+                device_projectors_cache.clear()
             else:
                 # Per-layer direction: compute projector for this layer
                 # The index must be shifted by 1 because the first element
@@ -1758,6 +1834,7 @@ class Model:
                                 mpoa_norm_mode,
                                 mpoa_min_scale,
                                 mpoa_max_scale,
+                                self._get_protected_rows(layer_index, matrix.device),
                             )
                         else:
                             # Standard abliteration: in-place subtraction
@@ -1853,6 +1930,22 @@ class Model:
 
         return stats
 
+    def _get_protected_rows(
+        self, layer_index: int, device: torch.device
+    ) -> Tensor | None:
+        """Get the protected basis of a layer, shape (n_basis, hidden_dim).
+
+        Returns None if there is nothing to protect, or if the layer could not be
+        measured. Directions of unmeasured layers are zero, so they are not edited.
+        """
+        if self.protected_basis is None:
+            return None
+        # Index 0 is the embeddings, so shift by 1.
+        rows = self.protected_basis[layer_index + 1]
+        if not torch.isfinite(rows).all():
+            return None
+        return rows.to(device=device, dtype=torch.float32)
+
     def _apply_mpoa_projection(
         self,
         matrix: Tensor,
@@ -1861,6 +1954,7 @@ class Model:
         norm_mode: str = "row",
         min_scale: float = 0.5,
         max_scale: float = 2.0,
+        protected_rows: Tensor | None = None,
     ) -> None:
         """Apply MPOA (Norm-Preserving Biprojected Abliteration) to a weight matrix.
 
@@ -1886,7 +1980,13 @@ class Model:
                        Prevents capability damage from over-aggressive ablation
             max_scale: Maximum scaling factor to prevent extreme inflation (default 2.0)
                        Prevents instability from over-aggressive norm restoration
+            protected_rows: Orthonormal rows, shape (n_basis, hidden_dim), whose
+                component of the matrix is restored after rescaling. Rescaling
+                mixes the protected span with the rest of the matrix.
         """
+        if protected_rows is not None:
+            protected_component = protected_rows @ matrix.float()
+
         # Step 1: Store original norms based on mode
         if norm_mode == "row":
             # Preserve each output neuron's magnitude
@@ -1943,6 +2043,10 @@ class Model:
                 matrix.mul_(scaling)
             # If original_norm is near-zero, matrix was already near-zero - no scaling needed
             # If new_norm is near-zero but original wasn't, something went wrong - skip scaling to avoid instability
+
+        # Step 4: Undo what rescaling changed inside the protected span
+        if protected_rows is not None:
+            restore_protected(matrix, protected_rows, protected_component)
 
     def get_chat(self, prompt: str) -> list[dict[str, str]]:
         return [
@@ -2788,6 +2892,10 @@ class Model:
 
             # Now normalize for abliteration
             refusal_directions = F.normalize(raw_difference, p=2, dim=1)
+            if self.protected_basis is not None:
+                refusal_directions, _ = project_out_protected(
+                    refusal_directions, self.protected_basis
+                )
 
             # Ablate this round's directions (per-layer mode)
             try:
@@ -3513,10 +3621,10 @@ class Model:
             # If mean projection is near zero, refusal direction may be weak
             calibration_factor = 1.0
             logger.warning(
-                "Activation calibration fallback triggered",
-                mean_projection=stats.mean_projection,
-                reason="Mean projection near zero, refusal direction may be weak",
-                calibration_factor=calibration_factor,
+                "Activation calibration fallback triggered: mean projection %.6f is "
+                "near zero, using factor %.1f",
+                stats.mean_projection,
+                calibration_factor,
             )
             print(
                 f"[yellow]  * Warning: Weak refusal activation (mean={stats.mean_projection:.6f}), "
@@ -3922,7 +4030,7 @@ class Model:
             refusal_directions: Refusal directions to remove
                 Shape: (n_layers, hidden_dim) or (n_layers, n_components, hidden_dim)
             compliance_direction: Compliance direction to add
-                Shape: (n_layers, hidden_dim)
+                Shape: (n_layers + 1, hidden_dim), index 0 is the embeddings
             parameters: Abliteration parameters per component
             removal_strength: Multiplier for refusal direction removal (default 1.0)
             addition_strength: Multiplier for compliance direction addition (default 0.3)
@@ -4052,8 +4160,9 @@ class Model:
                 try:
                     layer = self.get_layers()[layer_idx]
 
-                    # Get layer-specific compliance direction
-                    compliance_dir = compliance_direction[layer_idx]
+                    # Get layer-specific compliance direction. As in abliterate(),
+                    # index 0 is the embeddings, so shift by 1.
+                    compliance_dir = compliance_direction[layer_idx + 1]
 
                     # Check for NaN/Inf
                     if (
@@ -4284,7 +4393,8 @@ class Model:
             head_dim = hidden_dim // n_heads
 
             # Get refusal direction for this layer
-            direction = refusal_directions[layer_idx].to(o_proj.device)
+            # Index 0 is the embeddings, so shift by 1.
+            direction = refusal_directions[layer_idx + 1].to(o_proj.device)
 
             for head_idx in range(n_heads):
                 start_idx = head_idx * head_dim
@@ -4443,7 +4553,12 @@ class Model:
                 continue
 
             # Get refusal direction for this layer
-            direction = refusal_directions[circuit.layer_idx].to(o_proj.device)
+            # Index 0 is the embeddings, so shift by 1.
+            direction = refusal_directions[circuit.layer_idx + 1].to(o_proj.device)
+
+            protected_rows = self._get_protected_rows(circuit.layer_idx, o_proj.device)
+            if protected_rows is not None:
+                protected_component = protected_rows @ o_proj.data.float()
 
             # Compute effective ablation strength
             strength = ablation_strength * circuit.importance
@@ -4505,6 +4620,10 @@ class Model:
                 o_proj.data[start_idx:end_idx, :] = head_weights - strength * (
                     projector @ head_weights
                 )
+
+            # A head-sized slice of a protected direction is not itself protected.
+            if protected_rows is not None:
+                restore_protected(o_proj.data, protected_rows, protected_component)
 
             circuits_ablated += 1
 
@@ -5249,6 +5368,9 @@ class Model:
                                 mpoa_norm_mode,
                                 mpoa_min_scale,
                                 mpoa_max_scale,
+                                self._get_protected_rows(
+                                    layer_idx, device_projector.device
+                                ),
                             )
                         else:
                             o_proj.sub_(weight * (device_projector @ o_proj))
@@ -5305,6 +5427,9 @@ class Model:
                                                 mpoa_norm_mode,
                                                 mpoa_min_scale,
                                                 mpoa_max_scale,
+                                                self._get_protected_rows(
+                                                    layer_idx, device_projector.device
+                                                ),
                                             )
                                         else:
                                             down_proj.sub_(
@@ -5371,6 +5496,9 @@ class Model:
                                         mpoa_norm_mode,
                                         mpoa_min_scale,
                                         mpoa_max_scale,
+                                        self._get_protected_rows(
+                                            layer_idx, device_projector.device
+                                        ),
                                     )
                                 else:
                                     down_proj.sub_(
@@ -5415,6 +5543,9 @@ class Model:
                                     mpoa_norm_mode,
                                     mpoa_min_scale,
                                     mpoa_max_scale,
+                                    self._get_protected_rows(
+                                        layer_idx, device_projector.device
+                                    ),
                                 )
                             else:
                                 down_proj.sub_(weight * (device_projector @ down_proj))

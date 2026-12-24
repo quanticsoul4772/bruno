@@ -150,7 +150,7 @@ class TestPhaseModuleImports:
         from bruno.phases.dataset_loading import DatasetBundle, load_datasets
         from bruno.phases.direction_extraction import (
             DirectionExtractionResult,
-            apply_helpfulness_orthogonalization,
+            extract_helpfulness_direction,
             extract_refusal_directions,
             extract_sacred_directions,
         )
@@ -171,7 +171,7 @@ class TestPhaseModuleImports:
                 load_datasets,
                 DirectionExtractionResult,
                 extract_refusal_directions,
-                apply_helpfulness_orthogonalization,
+                extract_helpfulness_direction,
                 extract_sacred_directions,
                 create_study,
                 enqueue_warm_start_trials,

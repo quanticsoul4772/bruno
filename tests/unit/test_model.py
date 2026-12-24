@@ -333,6 +333,7 @@ class TestModelAbliterate:
         from bruno.model import AbliterationParameters, LayerRangeProfile, Model
 
         mock_model = MagicMock()
+        mock_model.protected_basis = None
         # Use PropertyMock to properly mock the dtype property
         type(mock_model.model).dtype = property(lambda self: torch.float32)
 
@@ -404,6 +405,7 @@ class TestModelAbliterate:
 
         # Create a mock model with real tensors for modification
         mock_model = MagicMock()
+        mock_model.protected_basis = None
         # Use PropertyMock to properly mock the dtype property
         type(mock_model.model).dtype = property(lambda self: torch.float32)
 
@@ -528,6 +530,7 @@ class TestModelAbliterate:
         from bruno.model import AbliterationParameters, Model
 
         mock_model = MagicMock()
+        mock_model.protected_basis = None
         # Use PropertyMock to properly mock the dtype property
         type(mock_model.model).dtype = property(lambda self: torch.float32)
 
@@ -1122,6 +1125,7 @@ class TestModelIterativeAblation:
         from bruno.model import AbliterationParameters, Model
 
         mock_model = MagicMock()
+        mock_model.protected_basis = None
         mock_model.model.dtype = torch.float32
         mock_model.settings.batch_size = 2
 
