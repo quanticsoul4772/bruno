@@ -115,7 +115,7 @@ from .utils import (
     get_trial_parameters,
     print,
 )
-from .validation import AbliterationValidator
+from .validation import AbliterationValidator, ValidationReport
 
 logger = get_logger(__name__)
 
@@ -1565,6 +1565,12 @@ def run():
                 report.save(report_path)
                 print(f"Validation report saved to [bold]{report_path}[/]")
 
+    def get_validation_report(trial: FrozenTrial) -> ValidationReport | None:
+        """Get the validation report of a trial. Only the best trial has one."""
+        if validator is None or trial is not best_trials[0]:
+            return None
+        return validator.get_report()
+
     print()
     print("[bold green]Optimization finished![/]")
     print()
@@ -1608,11 +1614,7 @@ def run():
         # Auto-upload to HuggingFace if --hf-upload is specified
         if settings.hf_upload:
             # Get validation report and active features for rich model card
-            validation_report = (
-                validator.get_report()
-                if validator is not None and validator.post_abliteration
-                else None
-            )
+            validation_report = get_validation_report(trial)
             features_active = feature_tracker.get_summary()["active"]
 
             upload_model_huggingface(
@@ -1823,11 +1825,7 @@ def run():
                             card.data.library_name = "transformers"
 
                             # Get validation report and features for rich card
-                            validation_report = (
-                                validator.get_report()
-                                if validator is not None and validator.post_abliteration
-                                else None
-                            )
+                            validation_report = get_validation_report(trial)
                             features_active = feature_tracker.get_summary()["active"]
 
                             card.text = (

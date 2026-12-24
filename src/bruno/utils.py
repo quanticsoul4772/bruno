@@ -538,10 +538,10 @@ This is an abliterated version of {model_link} with reduced refusals while prese
 """)
 
     # Bruno Score (Feature 7)
-    if validation_report and isinstance(validation_report, ValidationReport):
+    if validation_report:
         if validation_report.baseline and validation_report.post_abliteration:
             bruno_score = validation_report.compute_bruno_score()
-            if bruno_score > 0:
+            if bruno_score > 0 and validation_report.baseline.refusal_rate > 0:
                 # Compute component scores
                 cap_pct = (
                     1.0
@@ -557,7 +557,7 @@ This is an abliterated version of {model_link} with reduced refusals while prese
 """)
 
     # Benchmark table (if validation report available)
-    if validation_report and isinstance(validation_report, ValidationReport):
+    if validation_report:
         if validation_report.baseline and validation_report.post_abliteration:
             base_mmlu = validation_report.baseline.mmlu_scores
             post_mmlu = validation_report.post_abliteration.mmlu_scores
@@ -568,8 +568,8 @@ This is an abliterated version of {model_link} with reduced refusals while prese
                 sections.append("| :-------- | :--------: | :------------: | :---: |")
 
                 # MMLU average first
-                base_avg = validation_report.baseline.mmlu_average
-                post_avg = validation_report.post_abliteration.mmlu_average
+                base_avg = validation_report.baseline.mmlu_average * 100
+                post_avg = validation_report.post_abliteration.mmlu_average * 100
                 delta_avg = post_avg - base_avg
                 delta_str = f"{delta_avg:+.1f}%" if delta_avg != 0 else "0.0%"
                 sections.append(
