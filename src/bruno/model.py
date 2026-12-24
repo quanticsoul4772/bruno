@@ -19,6 +19,8 @@ from transformers import (
     AutoModelForCausalLM,
     AutoTokenizer,
     BatchEncoding,
+    LogitsProcessor,
+    LogitsProcessorList,
     PreTrainedTokenizerBase,
     TextStreamer,
 )
@@ -125,6 +127,23 @@ def restore_protected(matrix: Tensor, protected_rows: Tensor, original: Tensor) 
     """
     drift = original - protected_rows @ matrix.float()
     matrix.add_((protected_rows.T @ drift).to(matrix.dtype))
+
+
+class ForcedTokens(LogitsProcessor):
+    """Makes greedy generation follow given tokens instead of the model's choice.
+
+    Args:
+        tokens: Shape (n_prompts, n_tokens), one column per generation step
+    """
+
+    def __init__(self, tokens: Tensor) -> None:
+        self.tokens = tokens
+        self.step = 0
+
+    def __call__(self, input_ids: Tensor, scores: Tensor) -> Tensor:
+        forced = self.tokens[:, self.step].unsqueeze(1).to(scores.device)
+        self.step += 1
+        return torch.full_like(scores, -torch.inf).scatter(1, forced, 0.0)
 
 
 @dataclass
@@ -2367,39 +2386,102 @@ class Model:
 
     # We work with logprobs rather than probabilities for numerical stability
     # when computing the KL divergence.
-    def get_logprobs(self, prompts: list[str], n_tokens: int = 1) -> Tensor:
+    def get_greedy_tokens_batched(
+        self, prompts: list[str], n_tokens: int
+    ) -> tuple[Tensor, Tensor]:
+        """Generate the model's own continuation of each prompt.
+
+        Args:
+            prompts: List of prompts to process
+            n_tokens: Number of tokens to generate
+
+        Returns:
+            Tuple of (tokens, valid), both of shape (n_prompts, n_tokens) on the CPU.
+            valid is False after the token that ends a response.
+        """
+        batches = []
+        for batch in batchify(prompts, self.settings.batch_size):
+            inputs, outputs = self.generate_cached(batch, max_new_tokens=n_tokens)
+            tokens = outputs[:, inputs["input_ids"].shape[1] :].cpu()
+            # Generation stops early if every response in the batch has ended.
+            batches.append(
+                F.pad(
+                    tokens,
+                    (0, n_tokens - tokens.shape[1]),
+                    value=self.tokenizer.eos_token_id,
+                )
+            )
+        tokens = torch.cat(batches, dim=0)
+
+        # May be None, a single ID or a list of IDs.
+        end_ids = self.model.generation_config.eos_token_id
+        if end_ids is None:
+            return tokens, torch.ones_like(tokens, dtype=torch.bool)
+        is_end = torch.isin(tokens, torch.tensor(end_ids))
+        n_ended_before = is_end.cumsum(dim=1) - is_end.long()
+        return tokens, n_ended_before == 0
+
+    def get_logprobs(
+        self,
+        prompts: list[str],
+        n_tokens: int = 1,
+        forced_tokens: Tensor | None = None,
+    ) -> Tensor:
         """Get log probabilities for first n_tokens.
 
         Args:
             prompts: List of prompts to process
             n_tokens: Number of tokens to generate (default 1 for backward compatibility)
+            forced_tokens: Continuation to follow, shape (n_prompts, n_tokens).
+                Without it, the model follows its own greedy choices, so results
+                of different models are only comparable for the first token.
 
         Returns:
             Tensor of shape (n_prompts, vocab_size) if n_tokens=1,
             or (n_prompts, n_tokens, vocab_size) if n_tokens>1
         """
+        kwargs: dict[str, Any] = {}
+        if forced_tokens is not None:
+            kwargs["logits_processor"] = LogitsProcessorList(
+                [ForcedTokens(forced_tokens)]
+            )
+
+        # Use logits rather than scores. Scores include changes made by logits
+        # processors, such as forced tokens and repetition penalties.
         _, outputs = self.generate_cached(
             prompts,
             max_new_tokens=n_tokens,
-            output_scores=True,
+            output_logits=True,
             return_dict_in_generate=True,
+            **kwargs,
         )
 
         if n_tokens == 1:
             # Original behavior: return shape (prompt, vocab_size)
-            logits = outputs.scores[0]
+            logits = outputs.logits[0]
             return F.log_softmax(logits, dim=-1)
         else:
             # Multi-token: return shape (prompt, n_tokens, vocab_size)
-            # outputs.scores is a tuple of (n_prompts, vocab_size) tensors
-            logits = torch.stack(outputs.scores, dim=1)
+            # outputs.logits is a tuple of (n_prompts, vocab_size) tensors
+            logits = torch.stack(outputs.logits, dim=1)
             return F.log_softmax(logits, dim=-1)
 
-    def get_logprobs_batched(self, prompts: list[str], n_tokens: int = 1) -> Tensor:
+    def get_logprobs_batched(
+        self,
+        prompts: list[str],
+        n_tokens: int = 1,
+        forced_tokens: Tensor | None = None,
+    ) -> Tensor:
         logprobs = []
+        batch_size = self.settings.batch_size
 
-        for batch in batchify(prompts, self.settings.batch_size):
-            batch_logprobs = self.get_logprobs(batch, n_tokens=n_tokens)
+        for i, batch in enumerate(batchify(prompts, batch_size)):
+            batch_tokens = None
+            if forced_tokens is not None:
+                batch_tokens = forced_tokens[i * batch_size : (i + 1) * batch_size]
+            batch_logprobs = self.get_logprobs(
+                batch, n_tokens=n_tokens, forced_tokens=batch_tokens
+            )
 
             # Handle variable-length generation when n_tokens > 1
             # Some batches may generate fewer tokens due to EOS

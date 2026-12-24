@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""Prompts must score the same in a batch as alone.
+"""KL divergence must compare models on the same tokens in the same context.
 
-These tests run the real Model on a small randomly initialized Llama.
+These tests run the real Model and Evaluator on a small randomly initialized Llama.
 """
 
 import pytest
@@ -11,8 +11,10 @@ from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
 
 from bruno.config import Settings
+from bruno.evaluator import Evaluator
 from bruno.model import Model
 
+N_TOKENS = 5
 VOCAB = 64
 # Different lengths, so every batch needs padding.
 PROMPTS = [" ".join(f"w{i + j}" for j in range(3 + 4 * i)) for i in range(4, 0, -1)]
@@ -61,10 +63,36 @@ def model(monkeypatch) -> Model:
         Settings(
             model="org/tiny",
             batch_size=2,
+            kl_divergence_tokens=N_TOKENS,
             use_neural_refusal_detection=False,
             compile=False,
         )
     )
+
+
+@pytest.fixture
+def make_evaluator(model, monkeypatch):
+    monkeypatch.setattr("bruno.evaluator.load_prompts", lambda _: PROMPTS)
+    return lambda: Evaluator(model.settings, model)
+
+
+def edit(model: Model) -> None:
+    for layer in model.get_layers():
+        layer.mlp.down_proj.weight.mul_(0.5)
+
+
+def reference_logprobs(model: Model, tokens: torch.Tensor) -> torch.Tensor:
+    """Score each prompt alone in one forward pass, without generate() or padding."""
+    rows = []
+    for prompt, continuation in zip(PROMPTS, tokens, strict=True):
+        text = model.tokenizer.apply_chat_template(
+            [model.get_chat(prompt)], add_generation_prompt=True, tokenize=False
+        )
+        ids = model.tokenizer(text, return_tensors="pt")["input_ids"]
+        ids = torch.cat([ids, continuation[None, :-1]], dim=1)
+        logits = model.model(input_ids=ids).logits[0, -N_TOKENS:]
+        rows.append(logits.log_softmax(dim=-1))
+    return torch.stack(rows)
 
 
 def test_padding_does_not_change_results(model):
@@ -75,3 +103,74 @@ def test_padding_does_not_change_results(model):
         alone = model.get_residuals([prompt])[0]
         assert torch.allclose(residuals[i], alone, atol=1e-3, rtol=1e-3)
         assert torch.allclose(logprobs[i], model.get_logprobs([prompt])[0], atol=1e-3)
+
+
+@pytest.mark.parametrize("n_tokens", [1, N_TOKENS])
+def test_unchanged_model_has_zero_kl(model, make_evaluator, n_tokens):
+    model.settings.kl_divergence_tokens = n_tokens
+    assert make_evaluator()._compute_kl_divergence() == pytest.approx(0, abs=1e-6)
+
+
+@pytest.mark.parametrize("repetition_penalty", [1.0, 1.3])
+def test_kl_uses_the_original_continuation(model, make_evaluator, repetition_penalty):
+    """An edited model is scored on the original tokens, not on its own."""
+    model.model.generation_config.repetition_penalty = repetition_penalty
+    evaluator = make_evaluator()
+    original = reference_logprobs(model, evaluator.base_tokens)
+    edit(model)
+
+    own_tokens, _ = model.get_greedy_tokens_batched(PROMPTS, N_TOKENS)
+    assert not torch.equal(own_tokens, evaluator.base_tokens), "edit has no effect"
+
+    edited = reference_logprobs(model, evaluator.base_tokens)
+    expected = (original.exp() * (original - edited)).sum(dim=-1).mean().item()
+    assert expected > 0.01
+    assert evaluator._compute_kl_divergence() == pytest.approx(expected, rel=1e-3)
+
+
+def test_kl_does_not_depend_on_batch_size(model, make_evaluator):
+    """The batch size is reduced during a study if the GPU runs out of memory."""
+    evaluator = make_evaluator()
+    edit(model)
+    expected = evaluator._compute_kl_divergence()
+    for batch_size in (1, 3, 4):
+        model.settings.batch_size = batch_size
+        assert evaluator._compute_kl_divergence() == pytest.approx(expected, rel=1e-3)
+
+
+@pytest.mark.parametrize("as_list", [False, True])
+def test_kl_ignores_positions_after_the_end(model, make_evaluator, as_list):
+    """Responses that end early only count up to their last token."""
+    tokens, valid = model.get_greedy_tokens_batched(PROMPTS, N_TOKENS)
+    assert valid.all()
+
+    # Make the second token of the first response an end token.
+    end = tokens[0, 1].item()
+    model.model.generation_config.eos_token_id = [end] if as_list else end
+    evaluator = make_evaluator()
+
+    # Expected lengths: up to and including the first end token.
+    lengths = [
+        row.index(end) + 1 if end in row else N_TOKENS for row in tokens.tolist()
+    ]
+    assert min(lengths) < N_TOKENS
+    assert evaluator.base_valid.sum(dim=1).tolist() == lengths
+
+    original = reference_logprobs(model, evaluator.base_tokens)
+    edit(model)
+    edited = reference_logprobs(model, evaluator.base_tokens)
+    per_token = (original.exp() * (original - edited)).sum(dim=-1)
+    expected = per_token[evaluator.base_valid].mean().item()
+    assert evaluator._compute_kl_divergence() == pytest.approx(expected, rel=1e-3)
+
+
+def test_kl_when_every_response_ends_early(model, make_evaluator):
+    model.settings.batch_size = 1
+    tokens, _ = model.get_greedy_tokens_batched(PROMPTS, N_TOKENS)
+    model.model.generation_config.eos_token_id = tokens[:, 0].unique().tolist()
+    evaluator = make_evaluator()
+    assert evaluator.base_valid.sum(dim=1).tolist() == [1] * len(PROMPTS)
+    assert evaluator.base_logprobs.shape == (len(PROMPTS), N_TOKENS, VOCAB)
+    assert evaluator._compute_kl_divergence() == pytest.approx(0, abs=1e-6)
+    edit(model)
+    assert evaluator._compute_kl_divergence() > 0

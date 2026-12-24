@@ -67,6 +67,12 @@ def mock_model(mock_tokenizer):
     # Mock logprobs (batch_size x vocab_size)
     model.get_logprobs_batched.return_value = torch.randn(3, 32000)
 
+    # Mock the baseline continuation used for multi-token KL divergence
+    model.get_greedy_tokens_batched.side_effect = lambda prompts, n_tokens: (
+        torch.zeros(len(prompts), n_tokens, dtype=torch.long),
+        torch.ones(len(prompts), n_tokens, dtype=torch.bool),
+    )
+
     return model
 
 

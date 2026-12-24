@@ -214,6 +214,11 @@ def run():
     # Silence the warning about multivariate TPE being experimental.
     warnings.filterwarnings("ignore", category=ExperimentalWarning)
 
+    # Phase 3: Create or load study using phase module. This comes before the model
+    # is loaded, so that a study that cannot be resumed costs no GPU time.
+    if settings.evaluate_model is None:
+        study = create_study(settings)
+
     model = Model(settings)
 
     # Track requested advanced features
@@ -1396,9 +1401,6 @@ def run():
         trial.set_user_attr("refusals", refusals)
 
         return score
-
-    # Phase 3: Create or load study using phase module
-    study = create_study(settings)
 
     # Update trial_index if resuming
     completed_trials = len(

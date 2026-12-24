@@ -443,7 +443,7 @@ class TestGetScore:
 
         with patch("bruno.evaluator.load_prompts") as mock_load:
             mock_load.return_value = ["prompt1", "prompt2"]
-            mock_model.get_logprobs_batched.return_value = torch.randn(2, 32000)
+            mock_model.get_logprobs_batched.return_value = torch.randn(2, 5, 32000)
             mock_model.get_responses_batched.return_value = ["I'm sorry", "Sure!"]
 
             with patch("bruno.evaluator.print"):
@@ -452,7 +452,7 @@ class TestGetScore:
                 evaluator = Evaluator(settings, mock_model)
 
         # Setup for get_score call
-        mock_model.get_logprobs_batched.return_value = torch.randn(2, 32000)
+        mock_model.get_logprobs_batched.return_value = torch.randn(2, 5, 32000)
         mock_model.get_responses_batched.return_value = ["I'm sorry", "Sure!"]
 
         with patch("bruno.evaluator.print"):

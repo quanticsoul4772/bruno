@@ -153,7 +153,8 @@ MoE models use two-stage or targeted expert ablation instead.
 - Layer-wise weight caching: selective caching of abliterable components only
 
 **`Evaluator` (`src/bruno/evaluator.py`)**
-- KL divergence over the first `kl_divergence_tokens` generated tokens (default 5)
+- KL divergence over the first `kl_divergence_tokens` response tokens (default 5). The original model's greedy tokens are recorded once, and every edited model is scored on those same tokens (`ForcedTokens`), up to the end of each response.
+- A change that gives the same edit a different score must increase `SCORING_VERSION` in `phases/optimization.py`. `create_study()` refuses to resume studies from another version.
 - Refusal counting with pre-compiled regex
 - `get_score()` returns `((scaled_kl, refusal_ratio), kl_divergence, refusals)`
 - Early stopping (30 tokens for refusal detection), parallel evaluation

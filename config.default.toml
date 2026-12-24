@@ -90,6 +90,7 @@ neural_detection_for_optuna = true
 # =============================================================================
 
 # Number of tokens to use for KL divergence calculation.
+# Every model is scored on the original model's response tokens.
 # 1 = original first-token only behavior (fast)
 # 5+ = more accurate capability measurement (slower)
 kl_divergence_tokens = 5

@@ -682,11 +682,11 @@ class TestModelLogprobs:
 
         mock_model = MagicMock()
 
-        # Mock generate_cached to return logits in scores
+        # Mock generate_cached to return logits
         mock_inputs = {"input_ids": torch.tensor([[1, 2, 3]])}
         mock_logits = torch.randn(2, 32000)  # 2 prompts, 32000 vocab
         mock_outputs = MagicMock()
-        mock_outputs.scores = [mock_logits]  # First (only) generated token
+        mock_outputs.logits = [mock_logits]  # First (only) generated token
         mock_model.generate_cached = MagicMock(return_value=(mock_inputs, mock_outputs))
 
         logprobs = Model.get_logprobs(mock_model, ["Prompt 1", "Prompt 2"])
@@ -708,7 +708,7 @@ class TestModelLogprobs:
 
         call_count = [0]
 
-        def mock_get_logprobs(prompts, n_tokens=1):
+        def mock_get_logprobs(prompts, n_tokens=1, forced_tokens=None):
             call_count[0] += 1
             if call_count[0] == 1:
                 return batch1_logprobs
@@ -1365,7 +1365,7 @@ class TestModelMultiTokenLogprobs:
 
         mock_logits = torch.randn(2, 32000)
         mock_outputs = MagicMock()
-        mock_outputs.scores = [mock_logits]
+        mock_outputs.logits = [mock_logits]
         mock_inputs = {"input_ids": torch.tensor([[1, 2, 3]])}
         mock_model.generate_cached.return_value = (mock_inputs, mock_outputs)
 
@@ -1382,7 +1382,7 @@ class TestModelMultiTokenLogprobs:
 
         # 3 tokens generated
         mock_outputs = MagicMock()
-        mock_outputs.scores = [
+        mock_outputs.logits = [
             torch.randn(2, 32000),
             torch.randn(2, 32000),
             torch.randn(2, 32000),
