@@ -922,6 +922,28 @@ def run():
                 f"Try lowering circuit_importance_threshold or disable use_circuit_ablation."
             )
 
+    # Select the ablation path here, because the search space depends on it.
+    # MoE models use their own paths and only get here if those fail.
+    if settings.use_concept_cones and concept_cone_result is not None:
+        ablation_path = "concept_cones"
+    elif settings.use_caa and compliance_direction is not None:
+        ablation_path = "caa"
+    elif settings.iterative_rounds > 1:
+        ablation_path = "iterative"
+    elif supervised_directions is not None:
+        ablation_path = "supervised"
+    elif use_multi_direction and refusal_directions_multi is not None:
+        ablation_path = "multi_direction"
+    else:
+        ablation_path = "single_direction"
+
+    # All other paths have their own direction for every layer.
+    uses_direction_index = (
+        ablation_path == "single_direction"
+        and moe_targeted_experts is None
+        and not (model.is_moe_model() and settings.use_two_stage_moe_abliteration)
+    )
+
     # Print feature status summary before starting optimization
     print()
     feature_tracker.print_status()
@@ -1112,7 +1134,7 @@ def run():
                 )
 
         # Phase 4: Concept Cones ablation
-        if settings.use_concept_cones and concept_cone_result is not None:
+        if ablation_path == "concept_cones":
             print("  * Applying concept cone ablation...")
             logger.info(
                 "Applying concept cone ablation",
@@ -1130,7 +1152,7 @@ def run():
                 mpoa_max_scale=settings.mpoa_max_scale,
             )
         # Phase 5: CAA ablation
-        elif settings.use_caa and compliance_direction is not None:
+        elif ablation_path == "caa":
             print("  * Applying ablation with CAA...")
             logger.info(
                 "Applying CAA ablation",
@@ -1157,7 +1179,7 @@ def run():
                 mpoa_max_scale=settings.mpoa_max_scale,
             )
         # Phase 4: Iterative refinement
-        elif settings.iterative_rounds > 1:
+        elif ablation_path == "iterative":
             model.abliterate_iterative(
                 good_prompts,
                 bad_prompts,
@@ -1178,7 +1200,7 @@ def run():
                 mpoa_max_scale=settings.mpoa_max_scale,
             )
         # Phase 2: Supervised directions (if extracted)
-        elif supervised_directions is not None:
+        elif ablation_path == "supervised":
             print("  * Using supervised probe directions...")
             logger.info(
                 "Applying supervised probe ablation",
@@ -1195,7 +1217,7 @@ def run():
                 mpoa_max_scale=settings.mpoa_max_scale,
             )
         # Phase 1: Multi-direction ablation
-        elif use_multi_direction and refusal_directions_multi is not None:
+        elif ablation_path == "multi_direction":
             logger.info(
                 "Applying multi-direction ablation",
                 n_directions=refusal_directions_multi.shape[1],
@@ -1239,35 +1261,39 @@ def run():
         trial_index += 1
         trial.set_user_attr("index", trial_index)
 
-        direction_scope = trial.suggest_categorical(
-            "direction_scope",
-            [
-                "global",
-                "per layer",
-            ],
-        )
-
         # MoE Gate Abliteration strength (only for MoE models)
         if model.is_moe_model() and settings.gate_abliteration_optuna:
             gate_strength = trial.suggest_float("gate_abliteration_strength", 0.0, 0.5)
         else:
             gate_strength = settings.gate_abliteration_strength
 
-        # Discrimination between "harmful" and "harmless" inputs is usually strongest
-        # in layers slightly past the midpoint of the layer stack. See the original
-        # abliteration paper (https://arxiv.org/abs/2406.11717) for a deeper analysis.
-        #
-        # Note that we always sample this parameter even though we only need it for
-        # the "global" direction scope. The reason is that multivariate TPE doesn't
-        # work with conditional or variable-range parameters.
-        direction_index = trial.suggest_float(
-            "direction_index",
-            LayerPos.DIRECTION_INDEX_MIN_FRAC * (len(model.get_layers()) - 1),
-            LayerPos.DIRECTION_INDEX_MAX_FRAC * (len(model.get_layers()) - 1),
-        )
+        # Tune the direction only if the ablation path uses it. Otherwise it adds two
+        # dimensions to the search that have no effect on the score.
+        direction_index = None
+        if uses_direction_index:
+            direction_scope = trial.suggest_categorical(
+                "direction_scope",
+                [
+                    "global",
+                    "per layer",
+                ],
+            )
 
-        if direction_scope == "per layer":
-            direction_index = None
+            # Discrimination between "harmful" and "harmless" inputs is usually
+            # strongest in layers slightly past the midpoint of the layer stack. See
+            # the original abliteration paper (https://arxiv.org/abs/2406.11717) for
+            # a deeper analysis.
+            #
+            # Note that we sample this parameter for both scopes even though we only
+            # need it for the "global" one. The reason is that multivariate TPE
+            # doesn't work with conditional or variable-range parameters.
+            sampled_index = trial.suggest_float(
+                "direction_index",
+                LayerPos.DIRECTION_INDEX_MIN_FRAC * (len(model.get_layers()) - 1),
+                LayerPos.DIRECTION_INDEX_MAX_FRAC * (len(model.get_layers()) - 1),
+            )
+            if direction_scope == "global":
+                direction_index = sampled_index
 
         parameters = {}
 

@@ -126,7 +126,7 @@ For dense models, `restore_and_abliterate_trial()` in `main.py` runs the first p
 6. Multi-direction PCA
 7. Single mean-difference direction
 
-With default settings, 5-7 are not reached. Only path 7 uses the `direction_scope` and `direction_index` values that Optuna samples.
+With default settings, 5-7 are not reached. Only path 7 uses `direction_scope` and `direction_index`, so Optuna samples them only if that path is selected.
 
 MoE models use two-stage or targeted expert ablation instead.
 

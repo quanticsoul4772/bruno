@@ -475,8 +475,9 @@ def test_run_protects_every_path(path, protection, protected, basis, overlapping
     result.refusal_directions_multi = overlapping(3)
     result.direction_weights = [1.0, 0.5, 0.25]
 
+    trial = MagicMock()
+
     def run_one_trial(study, objective, n_trials):
-        trial = MagicMock()
         trial.suggest_categorical.return_value = "per layer"
         trial.suggest_float.side_effect = lambda name, low, high: high
         trial.params = {}
@@ -507,6 +508,13 @@ def test_run_protects_every_path(path, protection, protected, basis, overlapping
         pytest.raises(StopAfterTrial),
     ):
         run()
+
+    # Only the single-direction path uses the direction scope and index, so other
+    # paths must not add them to the search space.
+    sampled = {c.args[0] for c in trial.method_calls if c[0].startswith("suggest")}
+    assert ({"direction_scope", "direction_index"} <= sampled) == (path == "single")
+    assert ("direction_scope" in sampled) == ("direction_index" in sampled)
+    assert "attn.o_proj.max_weight" in sampled
 
     if protection:
         assert torch.equal(model.protected_basis, basis)
