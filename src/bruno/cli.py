@@ -42,7 +42,20 @@ if "HF_TOKEN" not in os.environ:
 import click
 
 
+class DefaultGroup(click.Group):
+    """Runs abliterate if no command is given."""
+
+    def parse_args(self, ctx, args):
+        if args and args[0] not in (
+            *self.commands,
+            *ctx.help_option_names,
+        ):
+            args = ["abliterate", *args]
+        return super().parse_args(ctx, args)
+
+
 @click.group(
+    cls=DefaultGroup,
     invoke_without_command=True,
     context_settings={"ignore_unknown_options": True, "allow_extra_args": True},
 )
@@ -89,6 +102,14 @@ def abliterate(ctx):
       bruno --model Qwen/Qwen2.5-7B  # (abliterate is default)
     """
     from .main import main as run_abliteration
+
+    # Settings reads the options from sys.argv.
+    # It does not know the command name.
+    if sys.argv[1:2] == ["abliterate"]:
+        del sys.argv[1]
+    # The model can be given first, without --model.
+    if len(sys.argv) > 1 and sys.argv[1][0] != "-":
+        sys.argv.insert(1, "--model")
 
     run_abliteration()
 
