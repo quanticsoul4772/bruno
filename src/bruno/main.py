@@ -33,7 +33,6 @@ but the phase modules provide cleaner interfaces for testing and extension.
 
 import math
 import os
-import sys
 import time
 import warnings
 from collections.abc import Sequence
@@ -140,16 +139,6 @@ def run():
     # TODO: Implement ensure_clean_cache() in future version
     # from .hf_utils import ensure_clean_cache
     # ensure_clean_cache(verbose=True)
-
-    if (
-        # An odd number of arguments have been passed (argv[0] is the program name),
-        # so that after accounting for "--param VALUE" pairs, there is one left over.
-        len(sys.argv) % 2 == 0
-        # The leftover argument is a parameter value rather than a flag (such as "--help").
-        and not sys.argv[-1].startswith("-")
-    ):
-        # Assume the last argument is the model.
-        sys.argv.insert(-1, "--model")
 
     try:
         settings = Settings()
@@ -1582,6 +1571,7 @@ def run():
     ):
         print(
             f"[yellow]No trial is within the KL divergence limit of {settings.max_kl_divergence}. "
+            f"The lowest is {best_trials[0].user_attrs['kl_divergence']:.4f}. "
             "The model may be damaged.[/]"
         )
         print()

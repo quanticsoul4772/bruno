@@ -152,7 +152,6 @@ def enqueue_warm_start_trials(
         print(
             f"  * Recommended max_weight_position: {profile.recommended_max_weight_position:.0%} of layers"
         )
-        print(f"  * Typical KL divergence: {profile.typical_kl_divergence:.2f}")
 
     variations = get_warm_start_variations(
         warm_start_params,

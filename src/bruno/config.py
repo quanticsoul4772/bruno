@@ -42,7 +42,10 @@ class LayerRangeProfileConfig(BaseModel):
 
 
 class Settings(BaseSettings):
-    model: str = Field(description="Hugging Face model ID, or path to model on disk.")
+    model: str = Field(
+        min_length=1,
+        description="Hugging Face model ID, or path to model on disk.",
+    )
 
     evaluate_model: str | None = Field(
         default=None,
@@ -195,7 +198,7 @@ class Settings(BaseSettings):
 
     storage: str | None = Field(
         default="sqlite:///bruno_study.db",
-        description="Optuna storage URL for persisting trials (e.g., 'sqlite:///bruno_study.db'). Set to None to disable persistence (trials will be lost if the process crashes).",
+        description="Optuna storage URL for persisting trials (e.g., 'sqlite:///bruno_study.db'). Set to an empty string to disable persistence (trials will be lost if the process crashes).",
     )
 
     # Note: Pruning is not supported for multi-objective optimization in Optuna.

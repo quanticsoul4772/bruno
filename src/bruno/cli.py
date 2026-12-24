@@ -59,9 +59,17 @@ def prepare_argv(command: str) -> None:
     # It does not know the command name.
     if sys.argv[1:2] == [command]:
         del sys.argv[1]
-    # The model can be given first, without --model.
-    if len(sys.argv) > 1 and sys.argv[1][0] != "-":
+    args = sys.argv[1:]
+    if not args or any(arg.split("=")[0] == "--model" for arg in args):
+        return
+    # The model can be given first or last, without --model.
+    if not args[0].startswith("-"):
         sys.argv.insert(1, "--model")
+    # The last word is not the model if it is the value of the option before it.
+    elif not args[-1].startswith("-") and (
+        not args[-2].startswith("--") or "=" in args[-2]
+    ):
+        sys.argv.insert(-1, "--model")
 
 
 @click.group(
@@ -135,7 +143,7 @@ def show_config(ctx):
       bruno show-config --model Qwen/Qwen2.5-7B-Instruct
       bruno show-config  # Uses placeholder model
     """
-    from pydantic import ValidationError
+    from pydantic import Field, ValidationError
 
     from .config import Settings
     from .config_verify import (
@@ -149,7 +157,7 @@ def show_config(ctx):
 
     class ShownSettings(Settings):
         # A model is required for a run, but not to show the settings.
-        model: str = "placeholder-model"
+        model: str = Field(default="placeholder-model", min_length=1)
 
     try:
         settings = ShownSettings()

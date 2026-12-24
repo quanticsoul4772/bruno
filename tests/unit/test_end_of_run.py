@@ -250,6 +250,7 @@ def test_message_after_repeated_out_of_memory(run_to_end, capsys, storage, expec
         ([(0.9, 0), (0.3, 4), (0.1, 9)], 0.3, (0.3, 4)),
         ([(0.2, 4), (0.1, 4)], 0.3, (0.1, 4)),
         ([(0.9, 0), (0.5, 4)], 0.3, (0.5, 4)),
+        ([(0.302, 4)], 0.3, (0.302, 4)),
         ([(0.1, 9), (0.9, 0)], float("inf"), (0.9, 0)),
     ],
 )
@@ -262,7 +263,8 @@ def test_auto_select_respects_the_kl_limit(run_to_end, capsys, scores, limit, pi
     )
     output = " ".join(capsys.readouterr().out.split())
     assert f"Refusals: {picked[1]}, KL divergence: {picked[0]:.2f})" in output
-    assert ("The model may be damaged" in output) == (picked[0] > limit)
+    warning = f"The lowest is {picked[0]:.4f}. The model may be damaged."
+    assert (warning in output) == (picked[0] > limit)
 
 
 def test_menu_lists_trials_within_the_kl_limit_first(run_to_end):

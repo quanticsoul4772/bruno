@@ -6,7 +6,7 @@
 cat > /workspace/config.toml << 'EOF'
 n_trials = 100
 batch_size = 8
-max_batch_size = 8
+max_batch_size = 8  # Only used if batch_size is 0
 max_response_length = 150
 
 [good_prompts]

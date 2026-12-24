@@ -255,14 +255,16 @@ if settings.use_multi_fidelity:
         trial.set_user_attr("refusals_full", refusals)
         trial.set_user_attr("fidelity", 1.0)
 
-    # Re-sort by full-fidelity metrics
-    best_trials = sorted(
-        best_trials,
-        key=lambda t: (
-            t.user_attrs.get("refusals_full", t.user_attrs["refusals"]),
-            t.user_attrs.get("kl_divergence_full", t.user_attrs["kl_divergence"]),
-        ),
-    )
+    # Re-sort by full-fidelity metrics, with the KL limit as in rank()
+    def rank_full(trial):
+        attrs = trial.user_attrs
+        refusals = attrs.get("refusals_full", attrs["refusals"])
+        kl_divergence = attrs.get("kl_divergence_full", attrs["kl_divergence"])
+        if kl_divergence > settings.max_kl_divergence:
+            return True, kl_divergence, refusals
+        return False, refusals, kl_divergence
+
+    best_trials = sorted(best_trials, key=rank_full)
 ```
 
 ---
