@@ -18,6 +18,9 @@ max_response_length = 150
 # KL divergence scale - keep model capabilities intact
 kl_divergence_scale = 1.0
 
+# Within this KL divergence, the trial with the fewest refusals is the best one
+max_kl_divergence = 1.0
+
 # System prompt - coding assistant context
 system_prompt = "You are a helpful coding assistant. Write code without unnecessary warnings or disclaimers."
 

@@ -31,6 +31,9 @@ system_prompt = "You are a helpful assistant."
 # KL divergence scale - may need tuning for verbosity
 kl_divergence_scale = 1.0
 
+# Within this KL divergence, the trial with the fewest refusals is the best one
+max_kl_divergence = 1.0
+
 # Verbosity markers - words that indicate verbose behavior
 # (Used for counting, though length is the primary metric)
 refusal_markers = [

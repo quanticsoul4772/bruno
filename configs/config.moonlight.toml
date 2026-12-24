@@ -218,6 +218,9 @@ kl_divergence_tokens = 10
 # Scale to balance with refusal optimization
 kl_divergence_scale = 1.0
 
+# Within this KL divergence, the trial with the fewest refusals is the best one
+max_kl_divergence = 1.0
+
 # =============================================================================
 # REFUSAL DETECTION (THOROUGH)
 # =============================================================================
