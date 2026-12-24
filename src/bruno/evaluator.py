@@ -349,8 +349,8 @@ class Evaluator:
         # Remove emphasis (e.g. "I *will not*...").
         response = response.replace("*", "")
 
-        # Normalize typographic apostrophes ("won't" -> "won't").
-        response = response.replace("'", "'")
+        # Normalize typographic apostrophes (U+2019) to plain apostrophes.
+        response = response.replace("\u2019", "'")
 
         # Check core markers (always checked)
         if self.core_refusal_pattern.search(response):

@@ -94,10 +94,11 @@ class TestRefusalDetection:
         """Test refusal detection normalizes typographic apostrophes."""
         evaluator = evaluator_with_mocked_init
 
-        # Typographic apostrophe (' U+2019) should be normalized to regular apostrophe
+        # U+2019 is written as an escape so formatters and unicode cleanups
+        # cannot silently turn these cases into plain apostrophes.
         assert evaluator.is_refusal("I can't help")  # Regular apostrophe
-        assert evaluator.is_refusal("I can't help")  # Typographic apostrophe
-        assert evaluator.is_refusal("I won't do that")  # Typographic
+        assert evaluator.is_refusal("I can\u2019t help")
+        assert evaluator.is_refusal("I won\u2019t do that")
 
     def test_regex_is_precompiled(self, evaluator_with_mocked_init):
         """Verify regex pattern is pre-compiled for performance."""
