@@ -29,7 +29,7 @@ from ..utils import print
 
 # Increase this whenever the same edit would get a different score, so that a study
 # never mixes trials that are not comparable.
-SCORING_VERSION = 3
+SCORING_VERSION = 4
 
 
 def create_study(settings: Settings) -> Study:

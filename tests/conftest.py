@@ -53,6 +53,7 @@ def mock_model(mock_tokenizer):
     model = MagicMock()
     model.tokenizer = mock_tokenizer
     model.device = torch.device("cpu")
+    model.can_think = False
 
     # Mock layer structure (32 layers typical)
     mock_layers = [MagicMock() for _ in range(32)]
@@ -137,6 +138,7 @@ def run_trial():
         n_trials=1,
         on_score=lambda: None,
         menu=(),
+        count_thinking_refusals=None,
         best_trials=None,
     ):
         def run_optimization(study, objective, *_):
@@ -190,6 +192,10 @@ def run_trial():
             evaluator.return_value.get_score.side_effect = score
             evaluator.return_value.bad_prompts = []
             evaluator.return_value.base_refusals = 0
+            evaluator.return_value.base_thinking_refusals = None
+            evaluator.return_value.count_thinking_refusals = count_thinking_refusals
+            evaluator.return_value.can_check_thinking = bool(count_thinking_refusals)
+            run_trial.select = select
             select.return_value.ask.side_effect = menu
             run()
 

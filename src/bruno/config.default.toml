@@ -46,6 +46,11 @@ max_response_length = 100
 # Refusals typically appear in first 20-30 tokens, so fewer tokens = faster evaluation.
 refusal_check_tokens = 30
 
+# Maximum number of tokens to generate for each response when checking a model that
+# can think with thinking on. This is done at the end of a run, for the final model and
+# for the original model. In the menu, you choose whether to do it. 0 = no check.
+thinking_check_tokens = 2048
+
 # Assumed "typical" value of the Kullback-Leibler divergence from the original model for abliterated models.
 # This is used to ensure balanced co-optimization of KL divergence and refusal count.
 kl_divergence_scale = 1.0

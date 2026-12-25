@@ -99,6 +99,7 @@ MoE models use two-stage or targeted expert ablation instead. If that fails, the
 - `abliterate()`: Orthogonalization with per-layer weight interpolation
 - `get_residuals_batched()`: Hidden state extraction with CPU offload and batch size capping
 - `generate()`: Supports `max_input_length` for selective input truncation
+- `get_chat_prompts()`: Applies the chat template with thinking off, so that everything is measured on the answer. `THINKING_MARKERS` lists how models start and end their thinking. A model that thinks in a way that is not listed is measured on its thinking, without a warning.
 - Phase 1-7 methods: PCA, supervised probes, ensemble, calibration, concept cones, CAA, circuits
 - GPU-accelerated probe training: batched PyTorch LBFGS (all layers simultaneously)
 - Layer-wise weight caching: selective caching of abliterable components only
@@ -109,6 +110,7 @@ MoE models use two-stage or targeted expert ablation instead. If that fails, the
 - Refusal counting with pre-compiled regex
 - `get_score()` returns `((scaled_kl, refusal_ratio), kl_divergence, refusals)`
 - Early stopping (30 tokens for refusal detection), parallel evaluation
+- `count_thinking_refusals()` counts refusals with thinking on. `check_with_thinking()` in `main.py` does this for the final and the original model, after everything else with `auto_select`, from the menu, or with `evaluate_model`. This does not change the scores.
 
 **`Settings` (`src/bruno/config.py`)**
 - Pydantic-based: CLI args > env vars (`BRUNO_` prefix) > config.toml > defaults
@@ -133,7 +135,7 @@ MoE models use two-stage or targeted expert ablation instead. If that fails, the
 
 Priority: CLI > environment (`BRUNO_` prefix) > config.toml > defaults
 
-Key settings: `model`, `n_trials` (200), `batch_size` (0=auto), `dtypes`, `compile`, `storage`, `study_name`, `refusal_check_tokens` (30), `cache_weights` (true), `residual_max_tokens` (512).
+Key settings: `model`, `n_trials` (200), `batch_size` (0=auto), `dtypes`, `compile`, `storage`, `study_name`, `refusal_check_tokens` (30), `thinking_check_tokens` (2048), `cache_weights` (true), `residual_max_tokens` (512).
 
 Phase features (all enabled by default except `use_circuit_ablation`): neural refusal detection, ensemble probes, activation calibration, concept cones, CAA, MPOA, warm-start, validation.
 

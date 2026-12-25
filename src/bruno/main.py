@@ -376,12 +376,32 @@ def run():
         validator = AbliterationValidator(settings, model, evaluator)
         validator.establish_baseline()
 
+    def check_with_thinking() -> None:
+        """Compare the edited model with the original one while they think.
+
+        The original model stays loaded if it was counted here.
+        """
+        print()
+        print("Counting refusals of this model with thinking on...")
+        print(f"* This model: [bold]{evaluator.count_thinking_refusals()}[/]")
+        if evaluator.base_thinking_refusals is None:
+            print("Counting refusals of the original model with thinking on...")
+            model.reload_model()
+            evaluator.base_thinking_refusals = evaluator.count_thinking_refusals()
+        print(f"* Original model: [bold]{evaluator.base_thinking_refusals}[/]")
+
     if settings.evaluate_model is not None:
+        if evaluator.can_check_thinking:
+            print()
+            print("Counting refusals of the original model with thinking on...")
+            evaluator.base_thinking_refusals = evaluator.count_thinking_refusals()
         print()
         print(f"Loading model [bold]{settings.evaluate_model}[/]...")
         model.switch_model(settings.evaluate_model)
         print("* Evaluating...")
         evaluator.get_score()
+        if evaluator.can_check_thinking:
+            check_with_thinking()
         return
 
     # Phase 2: Extract refusal directions using phase module
@@ -1688,6 +1708,10 @@ def run():
 
         summary.print_report()
 
+        # This comes last, so that an error cannot stop anything else.
+        if evaluator.can_check_thinking:
+            check_with_thinking()
+
         return
 
     # Interactive mode
@@ -1713,27 +1737,44 @@ def run():
         if trial is None or trial == "":
             break
 
-        print()
-        print(f"Restoring model from trial [bold]{trial.user_attrs['index']}[/]...")
         # Convert parameters dicts back to AbliterationParameters
         parameters = {
             k: AbliterationParameters(**v)
             for k, v in trial.user_attrs["parameters"].items()
         }
-        print("* Reloading model...")
-        print("* Abliterating...")
-        restore_scored_trial(parameters, trial)
+
+        actions = [
+            "Save the model to a local folder",
+            "Upload the model to Hugging Face",
+            "Chat with the model",
+            "Nothing (return to trial selection menu)",
+        ]
+        if evaluator.can_check_thinking:
+            actions.insert(3, "Count refusals with thinking on")
+        needs_restore = True
 
         while True:
+            if needs_restore:
+                try:
+                    # An error of the check is gone here, so its memory is free.
+                    empty_cache()
+                    print()
+                    print(
+                        f"Restoring model from trial [bold]{trial.user_attrs['index']}[/]..."
+                    )
+                    print("* Reloading model...")
+                    print("* Abliterating...")
+                    restore_scored_trial(parameters, trial)
+                except (Exception, KeyboardInterrupt) as error:
+                    print(f"[red]The edited model was not restored: {error!r}[/]")
+                    print("[yellow]Choose a trial to load it again.[/]")
+                    break
+                needs_restore = False
+
             print()
             action = questionary.select(
                 "What do you want to do with the decensored model?",
-                choices=[
-                    "Save the model to a local folder",
-                    "Upload the model to Hugging Face",
-                    "Chat with the model",
-                    "Nothing (return to trial selection menu)",
-                ],
+                choices=actions,
                 style=Style([("highlighted", "reverse")]),
             ).ask()
 
@@ -1848,6 +1889,15 @@ def run():
 
                         print(f"Model uploaded to [bold]{repo_id}[/].")
 
+                    case "Count refusals with thinking on":
+                        print()
+                        print("[cyan]Press Ctrl+C to stop and return to the menu.[/]")
+                        needs_restore = evaluator.base_thinking_refusals is None
+                        try:
+                            check_with_thinking()
+                        except KeyboardInterrupt:
+                            print("[yellow]Stopped.[/]")
+
                     case "Chat with the model":
                         print()
                         print(
@@ -1885,8 +1935,9 @@ def run():
                 else:
                     print(f"[red]HuggingFace Error: {error}[/]")
             except torch.cuda.OutOfMemoryError:
-                print("[red]GPU Out of Memory during chat[/]")
-                print("[yellow]Try shorter messages or restart chat[/]")
+                print("[red]GPU Out of Memory[/]")
+                print("[yellow]In a chat, try shorter messages or restart it[/]")
+                print("[yellow]For the check, try a lower thinking_check_tokens[/]")
             except ModelInferenceError as error:
                 print(f"[red]Model Inference Error: {error}[/]")
             except KeyboardInterrupt:
