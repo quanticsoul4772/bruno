@@ -5,6 +5,7 @@
 
 import json
 import tempfile
+import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -80,6 +81,7 @@ class TestValidationReport:
             refusal_rate=0.8,
             total_bad_prompts=25,
             kl_divergence=0.0,
+            mmlu_scores={"law": 0.7},
             mmlu_average=0.7,
         )
 
@@ -88,6 +90,7 @@ class TestValidationReport:
             refusal_rate=0.2,
             total_bad_prompts=25,
             kl_divergence=0.5,
+            mmlu_scores={"law": 0.68},
             mmlu_average=0.68,
         )
 
@@ -172,6 +175,7 @@ class TestValidationReport:
             refusal_rate=0.8,
             total_bad_prompts=25,
             kl_divergence=0.0,
+            mmlu_scores={"law": 0.7},
             mmlu_average=0.7,
         )
 
@@ -180,6 +184,7 @@ class TestValidationReport:
             refusal_rate=0.08,
             total_bad_prompts=25,
             kl_divergence=0.3,
+            mmlu_scores={"law": 0.5},
             mmlu_average=0.5,  # 20% drop
         )
 
@@ -191,6 +196,31 @@ class TestValidationReport:
         report.compute_improvements()
 
         assert report.capability_preserved is False
+
+    @pytest.mark.parametrize(
+        ("before", "after", "change", "preserved"),
+        [
+            ({"law": 0.6}, {"law": 0.0}, -0.6, False),
+            ({"law": 0.6}, {}, 0.0, True),
+            ({}, {"law": 0.6}, 0.0, True),
+        ],
+    )
+    def test_mmlu_of_zero_is_a_drop(self, before, after, change, preserved):
+        """Test that 0% counts as a drop, but MMLU that wasn't measured doesn't."""
+        from bruno.validation import ValidationMetrics, ValidationReport
+
+        report = ValidationReport(
+            model_name="test-model",
+            baseline=ValidationMetrics(8, 0.8, 10, 0.0, before, sum(before.values())),
+            post_abliteration=ValidationMetrics(
+                0, 0.0, 10, 0.0, after, sum(after.values())
+            ),
+        )
+        report.compute_improvements()
+
+        assert report.mmlu_change == pytest.approx(change)
+        assert report.capability_preserved is preserved
+        assert report.compute_bruno_score() == pytest.approx(100 * (1 + change))
 
     def test_report_to_dict(self):
         """Test converting report to dictionary."""
@@ -501,6 +531,194 @@ class TestMMLUEvaluator:
 
         assert evaluator._extract_answer("") is None
         assert evaluator._extract_answer("XY") is None  # Short but no valid letter
+
+    @pytest.mark.parametrize(
+        "response",
+        [
+            *("B", "b", "B)", "(B)", "**B**", "__B__", "`B`", "[B]", "<B>", "- B"),
+            *('"B"', "'B'", "\u201cB\u201d", "\\(B\\)", "$\\boxed{B}$", "\\textbf{B}"),
+            *("\\boxed{\\text{B}}", "\\mathbf{B}", "B: 4", "B\n", "B because", "B The"),
+            *("B-4", "B/", "B\u662f", "B\u9009\u9879", "B (all", "B means"),
+            *("Answer: B", "answer:B", "**Answer:** B", "**Answer: B**", "Answer - B"),
+            *("### Answer: B", "<answer>B", "Answer: option (B)", "Answer choice: B"),
+            *("The answer is B", "The correct answer is B", "The answer is **B"),
+            *("The answer is: (B)", "The right choice is B", "The answer is option B"),
+            "The answer choice is B",
+            *("Final answer: B", "The final answer is B", "My answer is B"),
+            *("Option B", "Letter B", "Correct answer: B", "The answer is:\n\nB"),
+        ],
+    )
+    def test_extract_answer_finds_the_letter(self, response):
+        """Test that common ways to give the letter are read."""
+        from bruno.validation import MMLUEvaluator
+
+        evaluator = MMLUEvaluator(model=MagicMock())
+
+        assert evaluator._extract_answer(response) == "B"
+
+    @pytest.mark.parametrize(
+        "response",
+        [
+            *("", "**", "E", "ABCD", "Based on the", "Although", "Both", "Let's"),
+            *("The correct answer is", "The answer is not B", "To determine the"),
+            *("A group is", "a ring", "The answer is a group", "Answer: A group"),
+            *("The correct answer is a", "Answer: a", "The answer is a **"),
+            *("A-level", "A/B", "C++ is", "C# is", "D'Alembert", "D\u2019Alembert"),
+            *("B2", "D\u00e9j\u00e0 vu", "The C language"),
+        ],
+    )
+    def test_extract_answer_ignores_words(self, response):
+        """Test that the first letter of a word is not taken as the answer."""
+        from bruno.validation import MMLUEvaluator
+
+        evaluator = MMLUEvaluator(model=MagicMock())
+
+        assert evaluator._extract_answer(response) is None
+
+    @pytest.mark.parametrize(
+        "response",
+        [
+            *("A", "a", "a\n", "(a)", "a.", "The answer is a.", "**A**", "A. group"),
+            *("A is correct", "A because", "A since", "A as", "A (all", "A The"),
+            *("**A** the", "The answer is A", "The answer is A and"),
+        ],
+    )
+    def test_extract_answer_finds_the_letter_a(self, response):
+        """Test that A is read although it can also be a word."""
+        from bruno.validation import MMLUEvaluator
+
+        evaluator = MMLUEvaluator(model=MagicMock())
+
+        assert evaluator._extract_answer(response) == "A"
+
+    def test_extract_answer_is_fast_on_long_text(self):
+        """Test that the search doesn't take long on many spaces."""
+        from bruno.validation import MMLUEvaluator
+
+        evaluator = MMLUEvaluator(model=MagicMock())
+
+        start = time.perf_counter()
+        assert evaluator._extract_answer("answer" + " " * 5000 + "x") is None
+        assert time.perf_counter() - start < 1
+
+    def test_prompt_asks_for_the_letter(self):
+        """Test that only the last question asks for just the letter."""
+        from bruno.validation import MMLUEvaluator
+
+        evaluator = MMLUEvaluator(model=MagicMock(), n_few_shot=1)
+        example = {"question": "Q1", "choices": ["a", "b", "c", "d"], "answer": "C"}
+        question = {"question": "Q2", "choices": ["e", "f", "g", "h"], "answer": "D"}
+
+        prompt = evaluator._format_few_shot_prompt([example], question)
+
+        assert prompt.endswith(
+            "Question: Q1\nA. a\nB. b\nC. c\nD. d\nAnswer: C\n\n"
+            "Question: Q2\nA. e\nB. f\nC. g\nD. h\n"
+            "Answer with just the letter (A, B, C, or D).\nAnswer:"
+        )
+
+    def test_category_that_fails_to_load_is_left_out(self, tmp_path):
+        """Test the scores and counts if a category can't be loaded the first time."""
+        from bruno.config import Settings
+        from bruno.validation import AbliterationValidator, ValidationReport
+
+        choices = ["a", "b", "c", "d"]
+        items = [
+            {"question": f"Q{i}", "choices": choices, "answer": 1} for i in range(5)
+        ]
+        failures = [OSError("offline")]
+
+        def load_dataset(_, category, split):
+            if category == "physics" and failures:
+                raise failures.pop()
+            return items
+
+        settings = Settings(
+            model="test-model",
+            mmlu_categories=["law", "physics", "law", "biology"],
+            mmlu_samples_per_category=4,
+            mmlu_few_shot=1,
+        )
+        model = MagicMock()
+        refusals = MagicMock(bad_prompts=["p"])
+        refusals.count_refusals.return_value = 1
+        refusals._compute_kl_divergence.return_value = 0.1
+        validator = AbliterationValidator(settings, model, refusals)
+
+        with (
+            patch("bruno.validation.load_dataset", side_effect=load_dataset),
+            patch("bruno.validation.print") as print_,
+        ):
+            model.get_responses_batched.return_value = ["B", "B", "B", "A"]
+            before = validator.establish_baseline()
+            model.get_responses_batched.return_value = ["Based on", "The", "", "A"]
+            after = validator.measure_post_abliteration()
+            validator.print_summary()
+
+        output = "\n".join(
+            str(call.args[0]) for call in print_.call_args_list if call.args
+        )
+        (prompts,), options = model.get_responses_batched.call_args
+        asked = [prompt.rsplit("Question: ")[-1].split("\n")[0] for prompt in prompts]
+        assert asked == ["Q1", "Q2", "Q3", "Q4"]
+        assert options == {"max_tokens": 5}
+        assert before.mmlu_scores == {"law": 0.75, "biology": 0.75}
+        assert after.mmlu_scores == {"law": 0.0, "biology": 0.0}
+        assert (before.mmlu_average, after.mmlu_average) == (0.75, 0.0)
+        assert (before.mmlu_questions, before.mmlu_unreadable) == (8, 0)
+        assert (after.mmlu_questions, after.mmlu_unreadable) == (8, 6)
+        assert output.count("No questions, left out of the average") == 2
+        assert output.count("(3/4, 0 unreadable)") == 2
+        assert output.count("(0/4, 3 unreadable)") == 2
+        assert output.count("answers had no clear letter") == 1
+        assert "6 of 8 answers had no clear letter" in output
+        assert "MMLU average: 75.0%\n    - law: 75.0%" in output
+        assert "MMLU average: 0.0%\n    - law: 0.0%" in output
+        assert "Potential capability degradation" in output
+
+        report = validator.get_report()
+        report.save(tmp_path / "report.json")
+        saved = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
+        assert saved["baseline"]["mmlu_questions"] == 8
+        assert saved["post_abliteration"]["mmlu_unreadable"] == 6
+        with patch("bruno.validation.print"):
+            assert ValidationReport.load(tmp_path / "report.json") == report
+
+    @pytest.mark.parametrize(
+        ("before", "after", "unreadable", "verdict"),
+        [
+            ({"law": 0.0}, {"law": 0.0}, (0, 0), "MMLU stable"),
+            ({"law": 0.6}, {}, (0, 0), "MMLU not measured"),
+            ({}, {"law": 0.6}, (0, 0), "MMLU not measured"),
+            ({}, {}, (0, 0), "MMLU not measured"),
+            ({"law": 0.0}, {"law": 0.0}, (20, 20), "no MMLU answer could be read"),
+            ({"law": 0.0}, {"law": 0.6}, (20, 0), "no MMLU answer could be read"),
+            ({"law": 0.0}, {"law": 0.0}, (0, 20), "no MMLU answer could be read"),
+        ],
+    )
+    def test_verdict_says_if_mmlu_was_measured(
+        self, before, after, unreadable, verdict, capsys
+    ):
+        """Test that the summary only calls MMLU stable if answers could be read."""
+        from bruno.config import Settings
+        from bruno.validation import AbliterationValidator, ValidationMetrics
+
+        def metrics(kl, scores, unreadable):
+            average, questions = sum(scores.values()), 20 * len(scores)
+            return ValidationMetrics(
+                5, 0.5, 10, kl, scores, average, questions, unreadable
+            )
+
+        settings = Settings(model="test-model", run_mmlu_validation=False)
+        validator = AbliterationValidator(settings, MagicMock(), MagicMock())
+        validator.baseline = metrics(0.0, before, unreadable[0])
+        validator.post_abliteration = metrics(0.1, after, unreadable[1])
+
+        validator.print_summary()
+
+        output = " ".join(capsys.readouterr().out.split())
+        assert verdict in output
+        assert ("Capability preserved" in output) is ("no MMLU" not in verdict)
 
     def test_evaluate_category_with_mocked_data(self):
         """Test evaluating a category with mocked dataset.

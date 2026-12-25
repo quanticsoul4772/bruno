@@ -306,6 +306,62 @@ def test_card_shows_mmlu_in_percent():
     assert "> 88.0% capability preserved | 100.0% refusals removed" in card
 
 
+@pytest.mark.parametrize("mmlu", [True, False])
+def test_card_shows_other_benchmarks_without_mmlu(mmlu):
+    report = make_report()
+    for metrics, score in ((report.baseline, 0.5), (report.post_abliteration, 0.4)):
+        metrics.extended_benchmarks = {"GSM8K": score}
+        if not mmlu:
+            metrics.mmlu_scores = {}
+    card = get_readme_intro(
+        MagicMock(model="org/tiny", max_kl_divergence=0.3),
+        MagicMock(user_attrs=OTHER_TRIAL),
+        8,
+        [],
+        validation_report=report,
+    )
+    assert card.count("| Benchmark | This Model |") == 1
+    assert "| **GSM8K** | 40.0% | 50.0% | -10.0% |" in card
+    assert ("MMLU (average)" in card) is mmlu
+
+
+@pytest.mark.parametrize("benchmarks", [{}, {"GSM8K": 0.5}])
+@pytest.mark.parametrize(
+    ("before", "after", "unreadable"),
+    [
+        (20, 20, "this model or the original model"),
+        (20, 19, "the original model"),
+        (19, 20, "this model"),
+        (19, 19, None),
+    ],
+)
+def test_card_has_no_mmlu_if_no_answer_was_readable(
+    before, after, unreadable, benchmarks
+):
+    report = make_report()
+    for metrics, count in (
+        (report.baseline, before),
+        (report.post_abliteration, after),
+    ):
+        metrics.mmlu_questions = 20
+        metrics.mmlu_unreadable = count
+        metrics.extended_benchmarks = benchmarks
+    card = get_readme_intro(
+        MagicMock(model="org/tiny", max_kl_divergence=0.3),
+        MagicMock(user_attrs=OTHER_TRIAL),
+        8,
+        [],
+        validation_report=report,
+    )
+    note = f"> No MMLU answer of {unreadable} could be read, so there is no Bruno Score"
+    assert (note in card) is (unreadable is not None)
+    assert ("No MMLU answer" in card) is (unreadable is not None)
+    for text in ("## Bruno Score", "capability preserved", "MMLU (average)", "| Law |"):
+        assert (text in card) is (unreadable is None)
+    assert ("GSM8K" in card) is bool(benchmarks)
+    assert ("## Benchmarks" in card) is (unreadable is None or bool(benchmarks))
+
+
 @pytest.mark.parametrize(("kl", "note"), [(0.3, "good"), (0.5, "moderate")])
 def test_card_follows_the_kl_limit(kl, note):
     trial = make_trials([(kl, 0)])[0]
