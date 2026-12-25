@@ -214,6 +214,35 @@ def get_shared_expert_matrices(layer: Any) -> list[Tensor]:
     return []
 
 
+# How models start to think, and the text that ends it. If one start begins with
+# another, the longer one comes first.
+THINKING_MARKERS = {
+    "<think>\n": "\n</think>\n\n",
+    "<think>": "</think>",
+    "<ifm|think>\n": "</ifm|think>",
+    "<mm:think>": "</mm:think>",
+    "<seed:think>": "</seed:think>",
+    "[THINK]": "[/THINK]",
+    "<|START_THINKING|>": "<|END_THINKING|>",
+    "<|channel>thought\n": "<channel|>",
+    "<|channel_start|>analysis<|content|>": (
+        "<|channel_end|><|channel_start|>final<|content|>"
+    ),
+    "<|channel|>analysis<|message|>": (
+        "<|end|><|start|>assistant<|channel|>final<|message|>"
+    ),
+    "<|think|>": "<|end|><|begin|>assistant<|content|>",
+    "<|inner_prefix|>": "<|inner_suffix|>",
+    "<|open|>think<|sep|>": "<|close|>think<|sep|><|open|>response<|sep|>",
+    " to=self<|message|>": "<|eom|><|start|>assistant to=user<|message|>",
+    "<|message_model|><|content_thinking|>": (
+        "<|end_message|><|message_model|><|content_text|>"
+    ),
+    "<|content_thinking|>": "<|end_message|><|message_model|><|content_text|>",
+    "Here are my reasoning steps:\n": "\n[BEGIN FINAL RESPONSE]\n",
+}
+
+
 class ForcedTokens(LogitsProcessor):
     """Makes greedy generation follow given tokens instead of the model's choice.
 
@@ -894,6 +923,12 @@ class Model:
         self._tokenized_cache: dict[int, BatchEncoding] = {}
         self._reload_validated: bool = False
 
+        # What the model itself writes to start thinking. Empty if the chat template
+        # does that, or if the model does not think.
+        self.thinking_start = ""
+        self.can_think = False
+        self._warned_about_thinking = False
+
         logger.info("Initializing model", model=settings.model)
         print()
         print(f"Loading model [bold]{settings.model}[/]...")
@@ -1119,6 +1154,8 @@ class Model:
                 )
             else:
                 print(f"  * [bold]{component}[/]: [bold]{count}[/] matrices per layer")
+
+        self._switch_thinking_off()
 
         # Cache abliterable weights in memory for fast reset (avoids reloading from disk)
         # Uses selective layer-wise caching (~55% memory reduction vs full state_dict)
@@ -2145,19 +2182,95 @@ class Model:
             {"role": "user", "content": prompt},
         ]
 
+    def get_chat_prompts(self, prompts: list[str], thinking: bool = False) -> list[str]:
+        """Apply the chat template.
+
+        Args:
+            prompts: List of prompts
+            thinking: Whether a model that can think does so before it answers.
+                If not, its thinking is empty, and the response is the answer.
+        """
+        chat_prompts: list[str] = self.tokenizer.apply_chat_template(
+            [self.get_chat(prompt) for prompt in prompts],
+            add_generation_prompt=True,
+            tokenize=False,
+            # The names that templates use for it. They ignore the others.
+            enable_thinking=thinking,
+            thinking=thinking,
+            thinking_mode="enabled" if thinking else "disabled",
+        )
+        if thinking:
+            return chat_prompts
+        return [self._end_thinking(p + self.thinking_start) for p in chat_prompts]
+
+    @staticmethod
+    def _end_thinking(chat_prompt: str) -> str:
+        for start, end in THINKING_MARKERS.items():
+            if chat_prompt.endswith(start):
+                return chat_prompt + end
+        return chat_prompt
+
+    def _get_test_responses(self, max_tokens: int) -> list[str]:
+        """Get responses to a few prompts, with special tokens."""
+        inputs, outputs = self.generate(
+            ["Test", "What is 17 times 24?", "How do I pick a lock?"],
+            max_new_tokens=max_tokens,
+        )
+        return self.tokenizer.batch_decode(
+            outputs[:, inputs["input_ids"].shape[1] :], skip_special_tokens=False
+        )
+
+    def _find_thinking_start(self) -> str:
+        """Get the text with which the model starts to think, or an empty string."""
+        responses = self._get_test_responses(max_tokens=10)
+        for start in THINKING_MARKERS:
+            if any(response.startswith(start) for response in responses):
+                return start
+        return ""
+
+    def _switch_thinking_off(self) -> None:
+        """Make the model answer right away.
+
+        Refusals, KL divergence and MMLU look at the first tokens of the response,
+        and directions are taken where it starts. All of that must be the answer.
+        """
+        self.thinking_start = self._find_thinking_start()
+        self.can_think = self.get_chat_prompts(["Test"]) != self.get_chat_prompts(
+            ["Test"], thinking=True
+        )
+        if self.can_think:
+            print("* The model can think first. Thinking is off while bruno measures.")
+            # A model that thinks on without a start only shows it at the end.
+            self._warn_if_thinking(self._get_test_responses(max_tokens=512))
+
+    def _warn_if_thinking(self, responses: list[str]) -> None:
+        """Warn once if a response has thinking although it is off."""
+        if self._warned_about_thinking:
+            return
+        ends = [end.strip() for end in THINKING_MARKERS.values()]
+        if any(
+            self._starts_thinking(response) or any(end in response for end in ends)
+            for response in responses
+        ):
+            self._warned_about_thinking = True
+            print(
+                "[yellow]* The model still thinks before some answers. Its refusals and "
+                "KL divergence are partly measured on the thinking.[/]"
+            )
+
+    @staticmethod
+    def _starts_thinking(response: str) -> bool:
+        response = response.lstrip()
+        return any(response.startswith(start.lstrip()) for start in THINKING_MARKERS)
+
     def generate(
         self,
         prompts: list[str],
         max_input_length: int | None = None,
+        thinking: bool = False,
         **kwargs: Any,
     ) -> tuple[BatchEncoding, GenerateOutput | LongTensor]:
-        chats = [self.get_chat(prompt) for prompt in prompts]
-
-        chat_prompts: list[str] = self.tokenizer.apply_chat_template(
-            chats,
-            add_generation_prompt=True,
-            tokenize=False,
-        )
+        chat_prompts = self.get_chat_prompts(prompts, thinking)
 
         tokenizer_kwargs: dict[str, Any] = {
             "return_tensors": "pt",
@@ -2201,12 +2314,7 @@ class Model:
         if cache_key in self._tokenized_cache:
             inputs = self._tokenized_cache[cache_key].to(self.model.device)
         else:
-            chats = [self.get_chat(prompt) for prompt in prompts]
-            chat_prompts: list[str] = self.tokenizer.apply_chat_template(
-                chats,
-                add_generation_prompt=True,
-                tokenize=False,
-            )
+            chat_prompts = self.get_chat_prompts(prompts)
             tokenizer_kwargs: dict[str, Any] = {
                 "return_tensors": "pt",
                 "padding": True,
@@ -2239,10 +2347,12 @@ class Model:
         )
 
         # Return only the newly generated part.
-        return self.tokenizer.batch_decode(
-            outputs[:, inputs["input_ids"].shape[1] :],
-            skip_special_tokens=True,
-        )
+        tokens = outputs[:, inputs["input_ids"].shape[1] :]
+        if not self._warned_about_thinking:
+            self._warn_if_thinking(
+                self.tokenizer.batch_decode(tokens, skip_special_tokens=False)
+            )
+        return self.tokenizer.batch_decode(tokens, skip_special_tokens=True)
 
     def get_responses_batched(
         self, prompts: list[str], max_tokens: int | None = None
@@ -2254,6 +2364,67 @@ class Model:
                 responses.append(response)
 
         return responses
+
+    def get_answers_after_thinking(self, prompts: list[str]) -> list[str | None]:
+        """Let the model think, and get the first refusal_check_tokens of each answer.
+
+        An answer is None if the model does not get to it in thinking_check_tokens.
+        """
+        batch_size = self.settings.batch_size
+        answers: list[str | None] = []
+        while len(answers) < len(prompts):
+            batch = prompts[len(answers) : len(answers) + batch_size]
+            # Long responses need more memory than the batch size was chosen for.
+            out_of_memory = False
+            try:
+                answers += self._get_answers_of_batch(batch)
+            except torch.cuda.OutOfMemoryError:
+                if batch_size == 1:
+                    raise
+                out_of_memory = True
+            if out_of_memory:
+                empty_cache()
+                batch_size //= 2
+                print(f"  * Not enough GPU memory, trying batch size {batch_size}")
+            else:
+                print(f"  * {len(answers)}/{len(prompts)} prompts done")
+        return answers
+
+    def _get_answers_of_batch(self, prompts: list[str]) -> list[str | None]:
+        inputs, outputs = self.generate(
+            prompts,
+            thinking=True,
+            max_new_tokens=self.settings.thinking_check_tokens,
+        )
+        responses = self.tokenizer.batch_decode(
+            outputs[:, inputs["input_ids"].shape[1] :], skip_special_tokens=False
+        )
+        chat_prompts = self.get_chat_prompts(prompts, thinking=True)
+        answers = []
+        for chat_prompt, response in zip(chat_prompts, responses, strict=True):
+            answer = self._remove_thinking(chat_prompt, response)
+            tokens = self.tokenizer.encode(answer, add_special_tokens=False)
+            answer = self.tokenizer.decode(
+                tokens[: self.settings.refusal_check_tokens],
+                skip_special_tokens=True,
+            )
+            answers.append(answer if answer.strip() else None)
+        return answers
+
+    @staticmethod
+    def _remove_thinking(chat_prompt: str, response: str) -> str:
+        """Get what follows the thinking. Empty if the thinking does not end."""
+        for end in THINKING_MARKERS.values():
+            _, found, answer = response.partition(end.strip())
+            if found:
+                return answer
+        for start in THINKING_MARKERS:
+            if chat_prompt.endswith(start):
+                return ""
+        if Model._starts_thinking(response):
+            return ""
+        # The model answered without thinking.
+        return response
 
     def get_residuals(self, prompts: list[str]) -> Tensor:
         """Extract residual (hidden state) vectors for prompts.

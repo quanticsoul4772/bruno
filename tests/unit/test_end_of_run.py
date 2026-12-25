@@ -1,7 +1,8 @@
 """Tests for what happens after the trials: summary and upload."""
 
+import weakref
 from contextlib import nullcontext
-from unittest.mock import MagicMock, patch
+from unittest.mock import DEFAULT, MagicMock, patch
 
 import pytest
 import torch
@@ -32,7 +33,9 @@ def run_to_end(run_trial, monkeypatch):
     """
     monkeypatch.setattr("sys.argv", ["bruno"])
 
-    def run_to_end(menu=(), other_trial=False, trials=None, **settings):
+    def run_to_end(
+        menu=(), other_trial=False, trials=None, model_calls=None, **settings
+    ):
         settings = Settings(
             model="org/tiny",
             use_activation_calibration=False,
@@ -41,7 +44,7 @@ def run_to_end(run_trial, monkeypatch):
             iterative_rounds=1,
             **{"enable_validation": False, **settings},
         )
-        model = MagicMock()
+        model = MagicMock(**(model_calls or {}))
         model.is_moe_model.return_value = False
         model.setup_moe_targeting.return_value = None
         model.get_layers.return_value = range(4)
@@ -126,6 +129,143 @@ def test_auto_select_prints_summary_if_the_model_never_refused(run_to_end, capsy
     output = capsys.readouterr().out
     assert "ABLITERATION SUMMARY REPORT" in output
     assert "Best Parameters" in output
+
+
+CHECK = "Count refusals with thinking on"
+
+
+@pytest.fixture
+def check_thinking(run_to_end, monkeypatch):
+    """Run to the end and return which model was loaded for each count and at the end.
+
+    Counting raises error at the given count. Loading the edited model after a count
+    raises restore_error.
+    """
+
+    def check_thinking(error=None, error_at=0, restore_error=None, **kwargs):
+        loaded = ["original"]
+        counted = []
+        memory = []
+        in_use = []
+
+        def load(name):
+            def load():
+                in_use.extend(ref for ref in memory if ref() is not None)
+                if name == "edited" and counted and restore_error:
+                    raise restore_error
+                loaded.append(name)
+
+            return lambda *_, **__: load()
+
+        def count():
+            counted.append(loaded[-1])
+            tensor = torch.zeros(1)
+            memory.append(weakref.ref(tensor))
+            if len(counted) == error_at:
+                raise error
+            return f"result of {loaded[-1]}"
+
+        monkeypatch.setattr("bruno.main.save_model_local", load("saved"))
+        run_to_end(
+            trials={"count_thinking_refusals": count},
+            model_calls={
+                "reload_model": load("original"),
+                "abliterate": load("edited"),
+                "switch_model": load("other"),
+            },
+            **kwargs,
+        )
+        assert not in_use, "a model was loaded before the memory of a count was free"
+        return counted, loaded[-1]
+
+    return check_thinking
+
+
+def test_check_with_thinking_after_auto_select(check_thinking, capsys):
+    counted, _ = check_thinking(auto_select=True)
+    assert counted == ["edited", "original"]
+    output = capsys.readouterr().out
+    assert "This model: result of edited" in output
+    assert "Original model: result of original" in output
+    assert output.index("SUMMARY REPORT") < output.index("with thinking on")
+
+
+def test_check_with_thinking_from_the_menu(check_thinking):
+    """The original model is counted once, and the edited model is loaded again."""
+    counted, loaded = check_thinking(menu=[CHECK, CHECK, None])
+    assert counted == ["edited", "original", "edited"]
+    assert loaded == "edited"
+
+
+@pytest.mark.parametrize("error", [torch.cuda.OutOfMemoryError, KeyboardInterrupt])
+@pytest.mark.parametrize("error_at", [1, 2])
+def test_menu_keeps_the_model_if_the_check_stops(check_thinking, error, error_at):
+    counted, loaded = check_thinking(error, error_at, menu=[CHECK, CHECK, None])
+    # The second check starts with the edited model again.
+    assert counted == ["edited", "original"][:error_at] + ["edited", "original"]
+    assert loaded == "edited"
+
+
+@pytest.mark.parametrize("error", [torch.cuda.OutOfMemoryError, KeyboardInterrupt])
+def test_menu_closes_if_the_model_cannot_be_restored(check_thinking, capsys, error):
+    """Otherwise the original model could be saved as the edited one."""
+    # After the check, there is only one more answer. It is for the choice of the trial.
+    _, loaded = check_thinking(restore_error=error, menu=[CHECK])
+    assert loaded == "original"
+    assert "Choose a trial to load it again" in capsys.readouterr().out
+
+
+def test_second_ctrl_c_does_not_end_the_program(check_thinking, monkeypatch, capsys):
+    """It can come right before the edited model is loaded again."""
+
+    class CtrlC(KeyboardInterrupt):
+        def __init__(self):
+            again = MagicMock(side_effect=KeyboardInterrupt)
+            monkeypatch.setattr("bruno.main.empty_cache", again)
+
+    check_thinking(CtrlC, 2, menu=[CHECK])
+    assert "Choose a trial to load it again" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("error", [torch.cuda.OutOfMemoryError, KeyboardInterrupt])
+def test_choice_of_the_trial_stays_if_it_cannot_be_loaded(
+    run_to_end, run_trial, capsys, error
+):
+    # The first edit is part of the trial, the second one follows the choice.
+    run_to_end(menu=[None], model_calls={"abliterate.side_effect": [DEFAULT, error]})
+    questions = [call.args[0] for call in run_trial.select.call_args_list]
+    assert questions == ["Which trial do you want to use?"] * 2
+    assert "Choose a trial to load it again" in capsys.readouterr().out
+
+
+def test_check_with_thinking_of_another_model(check_thinking):
+    counted, _ = check_thinking(evaluate_model="org/other")
+    assert counted == ["original", "other"]
+
+
+def test_check_restores_the_chosen_trial(run_to_end):
+    model, _ = run_to_end(
+        menu=[CHECK, None],
+        other_trial=True,
+        trials={"count_thinking_refusals": lambda: "1/3"},
+    )
+    chosen, restored = model.abliterate.call_args_list[-2:]
+    assert restored == chosen
+
+
+@pytest.mark.parametrize(
+    "kwargs", [{"auto_select": True}, {"evaluate_model": "org/other"}]
+)
+def test_no_check_if_the_model_cannot_think(run_to_end, capsys, kwargs):
+    run_to_end(**kwargs)
+    assert "with thinking on" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("count", [None, lambda: "1/3"])
+def test_menu_offers_the_check_if_the_model_can_think(run_to_end, run_trial, count):
+    run_to_end(menu=[None], trials={"count_thinking_refusals": count})
+    choices = [call.kwargs["choices"] for call in run_trial.select.call_args_list]
+    assert (CHECK in choices[1]) == (count is not None)
 
 
 def test_menu_uploads_model_and_card_without_validation(upload_from_menu):

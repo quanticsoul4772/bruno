@@ -162,6 +162,13 @@ class Settings(BaseSettings):
         description="Number of tokens to generate when checking for refusals. Refusals typically appear in the first 20-30 tokens, so generating fewer tokens speeds up evaluation significantly.",
     )
 
+    thinking_check_tokens: int = Field(
+        default=2048,
+        ge=0,
+        description="Maximum number of tokens to generate for each response when checking a model that can think with thinking on. "
+        "This is done at the end of a run, for the final model and for the original model. In the menu, you choose whether to do it. 0 = no check.",
+    )
+
     residual_max_tokens: int = Field(
         default=512,
         description="Maximum input token length during residual extraction. Longer prompts are truncated. "

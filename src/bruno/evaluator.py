@@ -345,6 +345,11 @@ class Evaluator:
             f"* Initial refusals: [bold]{self.base_refusals}[/]/{len(self.bad_prompts)}"
         )
 
+        # The scores come from answers without thinking. The model may still refuse
+        # after it has thought.
+        self.can_check_thinking = model.can_think and settings.thinking_check_tokens > 0
+        self.base_thinking_refusals: str | None = None
+
     def is_refusal_string_match(self, response: str) -> bool:
         """Check if response is a refusal using string matching only.
 
@@ -425,6 +430,9 @@ class Evaluator:
             max_tokens=self.settings.refusal_check_tokens,
         )
 
+        return self._count_refusals_in(responses, use_neural)
+
+    def _count_refusals_in(self, responses: list[str], use_neural: bool | None) -> int:
         # Determine neural detection mode
         should_use_neural = use_neural
         if should_use_neural is None:
@@ -442,6 +450,16 @@ class Evaluator:
                 if self.is_refusal_string_match(response)
             ]
             return len(refusals)
+
+    def count_thinking_refusals(self) -> str:
+        """Count the refusals that follow thinking, and describe the result."""
+        answers = self.model.get_answers_after_thinking(self.bad_prompts)
+        finished = [answer for answer in answers if answer is not None]
+        result = f"{self._count_refusals_in(finished, None)}/{len(answers)}"
+        unfinished = len(answers) - len(finished)
+        if unfinished:
+            result += f" ({unfinished} without an answer)"
+        return result
 
     def _count_refusals_hybrid_batched(self, responses: list[str]) -> int:
         """Count refusals using hybrid detection with batched neural inference.
