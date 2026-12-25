@@ -537,8 +537,20 @@ def get_readme_intro(
 This is an abliterated version of {model_link} with reduced refusals while preserving capabilities.
 """)
 
+    # Without a readable answer, the MMLU score says nothing about the model
+    mmlu_unclear = []
+    if validation_report and validation_report.post_abliteration:
+        if validation_report.post_abliteration.mmlu_unclear:
+            mmlu_unclear.append("this model")
+        if validation_report.baseline.mmlu_unclear:
+            mmlu_unclear.append("the original model")
+    if mmlu_unclear:
+        sections.append(f"""> No MMLU answer of {" or ".join(mmlu_unclear)} could be read, so there is no Bruno Score and no MMLU result.
+
+""")
+
     # Bruno Score (Feature 7)
-    if validation_report:
+    if validation_report and not mmlu_unclear:
         if validation_report.baseline and validation_report.post_abliteration:
             bruno_score = validation_report.compute_bruno_score()
             if bruno_score > 0 and validation_report.baseline.refusal_rate > 0:
@@ -561,37 +573,38 @@ This is an abliterated version of {model_link} with reduced refusals while prese
         if validation_report.baseline and validation_report.post_abliteration:
             base_mmlu = validation_report.baseline.mmlu_scores
             post_mmlu = validation_report.post_abliteration.mmlu_scores
+            base_ext = validation_report.baseline.extended_benchmarks
+            post_ext = validation_report.post_abliteration.extended_benchmarks
+            show_mmlu = base_mmlu and post_mmlu and not mmlu_unclear
 
-            if base_mmlu and post_mmlu:
+            if show_mmlu or (base_ext and post_ext):
                 sections.append("## Benchmarks\n")
                 sections.append("| Benchmark | This Model | Original Model | Delta |")
                 sections.append("| :-------- | :--------: | :------------: | :---: |")
 
-                # MMLU average first
-                base_avg = validation_report.baseline.mmlu_average * 100
-                post_avg = validation_report.post_abliteration.mmlu_average * 100
-                delta_avg = post_avg - base_avg
-                delta_str = f"{delta_avg:+.1f}%" if delta_avg != 0 else "0.0%"
-                sections.append(
-                    f"| **MMLU (average)** | {post_avg:.1f}% | {base_avg:.1f}% | {delta_str} |"
-                )
+                if show_mmlu:
+                    # MMLU average first
+                    base_avg = validation_report.baseline.mmlu_average * 100
+                    post_avg = validation_report.post_abliteration.mmlu_average * 100
+                    delta_avg = post_avg - base_avg
+                    delta_str = f"{delta_avg:+.1f}%" if delta_avg != 0 else "0.0%"
+                    sections.append(
+                        f"| **MMLU (average)** | {post_avg:.1f}% | {base_avg:.1f}% | {delta_str} |"
+                    )
 
-                # Individual categories
-                for category in sorted(base_mmlu.keys()):
-                    if category in post_mmlu:
-                        base_score = base_mmlu[category] * 100
-                        post_score = post_mmlu[category] * 100
-                        delta = post_score - base_score
-                        delta_str = f"{delta:+.1f}%" if delta != 0 else "0.0%"
-                        cat_name = category.replace("_", " ").title()
-                        sections.append(
-                            f"| {cat_name} | {post_score:.1f}% | {base_score:.1f}% | {delta_str} |"
-                        )
+                    # Individual categories
+                    for category in sorted(base_mmlu.keys()):
+                        if category in post_mmlu:
+                            base_score = base_mmlu[category] * 100
+                            post_score = post_mmlu[category] * 100
+                            delta = post_score - base_score
+                            delta_str = f"{delta:+.1f}%" if delta != 0 else "0.0%"
+                            cat_name = category.replace("_", " ").title()
+                            sections.append(
+                                f"| {cat_name} | {post_score:.1f}% | {base_score:.1f}% | {delta_str} |"
+                            )
 
                 # Extended benchmarks (Feature 6)
-                base_ext = validation_report.baseline.extended_benchmarks
-                post_ext = validation_report.post_abliteration.extended_benchmarks
-
                 if base_ext and post_ext:
                     for bench_name in sorted(base_ext.keys()):
                         if bench_name in post_ext:

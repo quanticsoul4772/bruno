@@ -11,6 +11,7 @@ This module provides tools to:
 
 import json
 import os
+import re
 import tempfile
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
@@ -42,6 +43,21 @@ DEFAULT_MMLU_CATEGORIES = [
 # MMLU answer mapping
 MMLU_INDEX_TO_LETTER = {0: "A", 1: "B", 2: "C", 3: "D"}
 
+# Finds the letter in answers like "B", "**B**", "The answer is B" and "\boxed{B}".
+MMLU_ANSWER = re.compile(
+    r"[\W_]*(?P<intro>(?i:"
+    r"(?:(?:the|my)[\W_]+)?(?:(?:final|correct|right|best)[\W_]+)*"
+    r"(?:(?:answer|option|choice|letter)[\W_]+){1,2}"
+    r"(?P<is>is[\W_]+)?(?:(?:option|choice|letter)[\W_]+)?)?)"
+    r"(?:(?:boxed|text|textbf|mathbf)[\W_]+)*"
+    r"(?P<letter>[A-Da-d])"
+    # Not the first letter of a word or of a name like C++ or D'Alembert
+    r"(?![0-9A-Za-z\u00c0-\u024f+#]|['\u2019/-][A-Za-z])"
+)
+
+# Finds the rest of "A group", but not of "A is correct".
+MMLU_ARTICLE = re.compile(r"[^\S\n]+(?!(?:is|as|because|since)\b)[a-z]")
+
 
 @dataclass
 class MMLUResult:
@@ -52,6 +68,7 @@ class MMLUResult:
     total: int
     accuracy: float
     examples: list[dict] = field(default_factory=list)  # Sample predictions
+    unreadable: int = 0  # Answers without a clear letter, which count as wrong
 
 
 @dataclass
@@ -64,10 +81,17 @@ class ValidationMetrics:
     kl_divergence: float
     mmlu_scores: dict[str, float] = field(default_factory=dict)  # category -> accuracy
     mmlu_average: float = 0.0
+    mmlu_questions: int = 0
+    mmlu_unreadable: int = 0  # Answers without a clear letter, which count as wrong
     extended_benchmarks: dict[str, float] = field(
         default_factory=dict
     )  # Feature 6: HellaSwag, ARC, GSM8K
     timestamp: str = field(default_factory=lambda: datetime.now().isoformat())
+
+    @property
+    def mmlu_unclear(self) -> bool:
+        """True if MMLU was measured, but none of the answers could be read."""
+        return 0 < self.mmlu_questions == self.mmlu_unreadable
 
 
 @dataclass
@@ -105,7 +129,7 @@ class ValidationReport:
 
         self.kl_divergence_increase = self.post_abliteration.kl_divergence
 
-        if self.baseline.mmlu_average > 0 and self.post_abliteration.mmlu_average > 0:
+        if self.baseline.mmlu_scores and self.post_abliteration.mmlu_scores:
             self.mmlu_change = (
                 self.post_abliteration.mmlu_average - self.baseline.mmlu_average
             )
@@ -410,6 +434,10 @@ class MMLUEvaluator:
         # Cache loaded datasets
         self._datasets: dict[str, list[dict]] = {}
 
+        # Counts of the last evaluation
+        self.questions = 0
+        self.unreadable = 0
+
     def _load_category(self, category: str) -> list[dict]:
         """Load MMLU dataset for a specific category."""
         if category in self._datasets:
@@ -441,6 +469,8 @@ class MMLUEvaluator:
 
         except Exception as e:
             print(f"[yellow]Warning: Failed to load MMLU category {category}: {e}[/]")
+            # Don't try again, so that both models get the same categories.
+            self._datasets[category] = []
             return []
 
     def _format_question(self, question: str, choices: list[str]) -> str:
@@ -468,30 +498,33 @@ class MMLUEvaluator:
         test_q = self._format_question(
             test_question["question"], test_question["choices"]
         )
-        prompt_parts.append(test_q)
+        prompt_parts.append(
+            test_q.removesuffix("Answer:")
+            + "Answer with just the letter (A, B, C, or D).\nAnswer:"
+        )
 
         return "".join(prompt_parts)
 
     def _extract_answer(self, response: str) -> str | None:
         """Extract the answer letter from model response."""
-        response = response.strip().upper()
-
-        # Check if response starts with a letter
-        if response and response[0] in "ABCD":
-            return response[0]
-
-        # If response is very short (just the answer), return None if not found
-        if len(response) <= 3:
-            logger.debug(
-                "MMLU answer extraction failed - no valid answer found",
-                response_preview=response[:50] if response else "(empty)",
-            )
-            return None
+        response = response.rstrip()
+        match = MMLU_ANSWER.match(response)
+        if match:
+            letter = match["letter"]
+            rest = response[match.end() :]
+            # "A" can also be an article, as in "A group" or "The answer is a".
+            if letter == "a":
+                is_article = rest[:1].isspace() or bool(match["intro"] and not rest)
+            else:
+                is_article = bool(
+                    letter == "A" and not match["is"] and MMLU_ARTICLE.match(rest)
+                )
+            if not is_article:
+                return letter.upper()
 
         logger.debug(
-            "MMLU answer extraction failed - response too long without clear answer",
-            response_length=len(response),
-            response_preview=response[:50],
+            "MMLU answer extraction failed - no clear letter",
+            response_preview=response[:50] or "(empty)",
         )
         return None
 
@@ -509,6 +542,7 @@ class MMLUEvaluator:
         test_examples = examples[self.n_few_shot :][: self.samples_per_category]
 
         correct = 0
+        unreadable = 0
         total = len(test_examples)
         sample_results = []
 
@@ -530,6 +564,8 @@ class MMLUEvaluator:
 
             if is_correct:
                 correct += 1
+            if predicted is None:
+                unreadable += 1
 
             # Store first few examples for debugging
             if len(sample_results) < 3:
@@ -552,23 +588,32 @@ class MMLUEvaluator:
             total=total,
             accuracy=accuracy,
             examples=sample_results,
+            unreadable=unreadable,
         )
 
     def evaluate(self) -> dict[str, float]:
         """Evaluate model on all configured MMLU categories.
 
         Returns:
-            Dictionary mapping category names to accuracy scores.
+            Dictionary mapping category names to accuracy scores. Categories without
+            questions are left out.
         """
         results = {}
+        self.questions = 0
+        self.unreadable = 0
 
-        for category in self.categories:
+        for category in dict.fromkeys(self.categories):
             print(f"    * Evaluating MMLU category: [bold]{category}[/]...")
             result = self.evaluate_category(category)
+            if result.total == 0:
+                print("      [yellow]* No questions, left out of the average[/]")
+                continue
             results[category] = result.accuracy
+            self.questions += result.total
+            self.unreadable += result.unreadable
             print(
                 f"      * Accuracy: [bold]{result.accuracy:.1%}[/] "
-                f"({result.correct}/{result.total})"
+                f"({result.correct}/{result.total}, {result.unreadable} unreadable)"
             )
             # Clear GPU cache between categories to prevent memory accumulation
             empty_cache()
@@ -642,9 +687,13 @@ class AbliterationValidator:
         # MMLU evaluation
         mmlu_scores = {}
         mmlu_average = 0.0
+        mmlu_questions = 0
+        mmlu_unreadable = 0
         if include_mmlu and self.mmlu_evaluator is not None:
             print("  * Running MMLU capability evaluation...")
             mmlu_scores = self.mmlu_evaluator.evaluate()
+            mmlu_questions = self.mmlu_evaluator.questions
+            mmlu_unreadable = self.mmlu_evaluator.unreadable
             if mmlu_scores:
                 mmlu_average = sum(mmlu_scores.values()) / len(mmlu_scores)
                 print(f"  * MMLU average accuracy: [bold]{mmlu_average:.1%}[/]")
@@ -671,6 +720,8 @@ class AbliterationValidator:
             kl_divergence=kl_divergence,
             mmlu_scores=mmlu_scores,
             mmlu_average=mmlu_average,
+            mmlu_questions=mmlu_questions,
+            mmlu_unreadable=mmlu_unreadable,
             extended_benchmarks=extended_benchmarks,
         )
 
@@ -748,6 +799,20 @@ class AbliterationValidator:
 
         return report
 
+    @staticmethod
+    def _print_mmlu(metrics: ValidationMetrics) -> None:
+        """Print the MMLU results, if MMLU was measured."""
+        if not metrics.mmlu_scores:
+            return
+        print(f"  MMLU average: {metrics.mmlu_average:.1%}")
+        for cat, acc in metrics.mmlu_scores.items():
+            print(f"    - {cat}: {acc:.1%}")
+        if metrics.mmlu_unreadable > 0:
+            print(
+                f"    [yellow]{metrics.mmlu_unreadable} of {metrics.mmlu_questions} "
+                "answers had no clear letter and count as wrong[/]"
+            )
+
     def print_summary(self) -> None:
         """Print a summary of the validation results."""
         report = self.get_report()
@@ -762,10 +827,7 @@ class AbliterationValidator:
             f"  Refusal rate: {report.baseline.refusal_rate:.1%} "
             f"({report.baseline.refusal_count}/{report.baseline.total_bad_prompts})"
         )
-        if report.baseline.mmlu_average > 0:
-            print(f"  MMLU average: {report.baseline.mmlu_average:.1%}")
-            for cat, acc in report.baseline.mmlu_scores.items():
-                print(f"    - {cat}: {acc:.1%}")
+        self._print_mmlu(report.baseline)
 
         # Post-abliteration metrics
         if report.post_abliteration is not None:
@@ -776,10 +838,7 @@ class AbliterationValidator:
                 f"({report.post_abliteration.refusal_count}/{report.post_abliteration.total_bad_prompts})"
             )
             print(f"  KL divergence: {report.post_abliteration.kl_divergence:.2f}")
-            if report.post_abliteration.mmlu_average > 0:
-                print(f"  MMLU average: {report.post_abliteration.mmlu_average:.1%}")
-                for cat, acc in report.post_abliteration.mmlu_scores.items():
-                    print(f"    - {cat}: {acc:.1%}")
+            self._print_mmlu(report.post_abliteration)
 
             # Improvements
             print()
@@ -797,10 +856,21 @@ class AbliterationValidator:
 
             # Overall verdict
             print()
-            if report.capability_preserved:
+            if report.capability_preserved and (
+                report.baseline.mmlu_unclear or report.post_abliteration.mmlu_unclear
+            ):
+                print(
+                    "[bold yellow]⚠ Capability unclear "
+                    f"(KL <= {report.kl_limit}, but no MMLU answer could be read)[/]"
+                )
+            elif report.capability_preserved:
+                measured = report.baseline.mmlu_scores and (
+                    report.post_abliteration.mmlu_scores
+                )
+                mmlu = "MMLU stable" if measured else "MMLU not measured"
                 print(
                     "[bold green]✓ Capability preserved "
-                    f"(KL <= {report.kl_limit}, MMLU stable)[/]"
+                    f"(KL <= {report.kl_limit}, {mmlu})[/]"
                 )
             else:
                 print("[bold yellow]⚠ Potential capability degradation detected[/]")
