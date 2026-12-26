@@ -621,6 +621,31 @@ This is an abliterated version of {model_link} with reduced refusals while prese
 
                 sections.append("")
 
+                # A low score can also come from answers that could not be read.
+                both = (validation_report.post_abliteration, validation_report.baseline)
+                answers = []
+                if show_mmlu:
+                    counts = [(m.mmlu_unreadable, m.mmlu_questions) for m in both]
+                    answers.append(("MMLU, unreadable (wrong)", counts))
+                for bench_name in ext_names:
+                    found = [m.benchmark_counts.get(bench_name, {}) for m in both]
+                    for key, text in (
+                        ("unreadable", "unreadable (wrong)"),
+                        ("cut_off", "maybe cut off"),
+                    ):
+                        counts = [(c.get(key, 0), c.get("questions", 0)) for c in found]
+                        answers.append((f"{bench_name}, {text}", counts))
+                rows = [
+                    f"| {name} | {post} of {post_total} | {base} of {base_total} |"
+                    for name, ((post, post_total), (base, base_total)) in answers
+                    if post or base
+                ]
+                if rows:
+                    sections.append("| Answers | This Model | Original Model |")
+                    sections.append("| :------ | :--------: | :------------: |")
+                    sections.extend(rows)
+                    sections.append("")
+
     # Performance summary
     sections.append("## Performance\n")
 

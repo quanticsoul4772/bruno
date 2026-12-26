@@ -391,8 +391,58 @@ def test_card_has_no_mmlu_if_no_answer_was_readable(
     assert ("No MMLU answer" in card) is (unreadable is not None)
     for text in ("## Bruno Score", "capability preserved", "MMLU (average)", "| Law |"):
         assert (text in card) is (unreadable is None)
+    assert ("| MMLU, unreadable (wrong) |" in card) is (unreadable is None)
     assert ("GSM8K" in card) is bool(benchmarks)
     assert ("## Benchmarks" in card) is (unreadable is None or bool(benchmarks))
+
+
+def test_card_shows_answers_that_could_not_be_read():
+    report = make_report()
+    counts = {"questions": 100, "unreadable": 0, "cut_off": 0}
+    unread = {"questions": 100, "unreadable": 100}
+    for metrics, unreadable, cut_off in (
+        (report.baseline, 0, 4),
+        (report.post_abliteration, 3, 5),
+    ):
+        metrics.mmlu_questions = 60
+        metrics.mmlu_unreadable = unreadable
+        # HellaSwag is not in the card, because the original model has 0%.
+        metrics.extended_benchmarks = {"ARC": 0.5, "GSM8K": 0.5, "HellaSwag": 0.0}
+        metrics.benchmark_counts = {
+            "ARC": counts,
+            "HellaSwag": unread,
+            "GSM8K": {**counts, "unreadable": 2 * unreadable, "cut_off": cut_off},
+        }
+
+    def make_card():
+        return get_readme_intro(
+            MagicMock(model="org/tiny", max_kl_divergence=0.3),
+            MagicMock(user_attrs=OTHER_TRIAL),
+            8,
+            [],
+            validation_report=report,
+        )
+
+    assert (
+        "| **GSM8K** | 50.0% | 50.0% | 0.0% |\n\n"
+        "| Answers | This Model | Original Model |\n"
+        "| :------ | :--------: | :------------: |\n"
+        "| MMLU, unreadable (wrong) | 3 of 60 | 0 of 60 |\n"
+        "| GSM8K, unreadable (wrong) | 6 of 100 | 0 of 100 |\n"
+        "| GSM8K, maybe cut off | 5 of 100 | 4 of 100 |\n\n"
+        "## Performance\n"
+    ) in make_card()
+
+    for metrics in (report.baseline, report.post_abliteration):
+        metrics.mmlu_unreadable = 0
+        metrics.benchmark_counts = {"ARC": counts}
+    assert "| Answers |" not in make_card()
+
+    # Only the original model has such answers.
+    report.baseline.benchmark_counts = {"ARC": {**counts, "cut_off": 2}}
+    card = make_card()
+    assert "| ARC, maybe cut off | 0 of 100 | 2 of 100 |" in card
+    assert "wrong" not in card
 
 
 @pytest.mark.parametrize(("kl", "note"), [(0.3, "good"), (0.5, "moderate")])

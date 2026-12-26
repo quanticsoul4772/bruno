@@ -86,6 +86,8 @@ class ValidationMetrics:
     extended_benchmarks: dict[str, float] = field(
         default_factory=dict
     )  # Feature 6: HellaSwag, ARC, GSM8K
+    # benchmark -> number of questions, unreadable answers and answers maybe cut off
+    benchmark_counts: dict[str, dict[str, int]] = field(default_factory=dict)
     timestamp: str = field(default_factory=lambda: datetime.now().isoformat())
 
     @property
@@ -700,6 +702,7 @@ class AbliterationValidator:
 
         # Extended benchmarks (Feature 6)
         extended_benchmarks = {}
+        benchmark_counts = {}
         if self.settings.run_extended_benchmarks:
             from .benchmarks import BenchmarkSuite
 
@@ -710,6 +713,7 @@ class AbliterationValidator:
                 self.settings.benchmark_samples,
             )
             extended_benchmarks = suite.run_all()
+            benchmark_counts = suite.counts
             for name, score in extended_benchmarks.items():
                 print(f"    * {name}: [bold]{score:.1%}[/]")
 
@@ -723,6 +727,7 @@ class AbliterationValidator:
             mmlu_questions=mmlu_questions,
             mmlu_unreadable=mmlu_unreadable,
             extended_benchmarks=extended_benchmarks,
+            benchmark_counts=benchmark_counts,
         )
 
     def establish_baseline(self) -> ValidationMetrics:

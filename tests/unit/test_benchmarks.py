@@ -10,6 +10,7 @@ from pydantic import ValidationError
 from bruno.benchmarks import BenchmarkSuite, GSM8KEvaluator
 from bruno.config import Settings
 from bruno.model import Model
+from bruno.validation import AbliterationValidator, ValidationReport
 
 HELLASWAG = [
     {"ctx": f"Text {i}. She", "endings": ["w", "x", "y", "z"], "label": label}
@@ -49,21 +50,30 @@ class Dataset(list):
         return Dataset(self[i] for i in indices)
 
 
-def run(responses, *names, samples=100):
-    """Run benchmarks with a model that gives these responses."""
+def make_model(responses):
+    # The specification makes sure that the benchmarks only use what the model has.
+    model = MagicMock(spec=Model)
+    model.get_responses_with_retry.side_effect = responses
+    model.tokenizer = lambda texts: {"input_ids": [text.split() for text in texts]}
+    return model
+
+
+def use_small_datasets():
     datasets = {
         ("Rowan/hellaswag", "validation"): HELLASWAG,
         ("allenai/ai2_arc", "ARC-Challenge", "test"): ARC,
         ("openai/gsm8k", "main", "test"): GSM8K,
     }
-    # The specification makes sure that the benchmarks only use what the model has.
-    model = MagicMock(spec=Model)
-    model.get_responses_with_retry.side_effect = responses
-    model.tokenizer = lambda texts: {"input_ids": [text.split() for text in texts]}
-    with patch(
+    return patch(
         "bruno.benchmarks.load_dataset",
         lambda *name, split: Dataset(datasets[(*name, split)]),
-    ):
+    )
+
+
+def run(responses, *names, samples=100):
+    """Run benchmarks with a model that gives these responses."""
+    model = make_model(responses)
+    with use_small_datasets():
         results = BenchmarkSuite(model, list(names), samples).run_all()
     calls = model.get_responses_with_retry.call_args_list
     limits = {"hellaswag": 5, "arc_challenge": 5, "gsm8k": 512}
@@ -160,3 +170,38 @@ def test_benchmarks_that_fail_are_left_out(capsys):
     output = " ".join(capsys.readouterr().out.split())
     assert "4 of 4 answers had no clear letter and count as wrong" in output
     assert "ARC-Challenge failed and is left out: [/x] is bad" in output
+
+
+def test_report_has_the_unreadable_and_cut_off_answers(tmp_path):
+    settings = Settings(
+        model="org/tiny",
+        run_mmlu_validation=False,
+        run_extended_benchmarks=True,
+        benchmark_suites=["hellaswag", "gsm8k"],
+    )
+    model = make_model(
+        [
+            ["B", "C", "A", "D"],
+            ["1000", "7", "9"],
+            ["B", "The", "", "D"],
+            ["1000", "6 " * 512, "None"],
+        ]
+    )
+    evaluator = MagicMock(bad_prompts=["p"])
+    evaluator.count_refusals.return_value = 0
+    evaluator._compute_kl_divergence.return_value = 0.1
+    validator = AbliterationValidator(settings, model, evaluator)
+    with use_small_datasets():
+        validator.establish_baseline()
+        validator.measure_post_abliteration()
+    report = validator.get_report()
+    report.save(tmp_path / "report.json")
+    assert ValidationReport.load(tmp_path / "report.json") == report
+    assert report.baseline.benchmark_counts == {
+        "HellaSwag": {"questions": 4, "unreadable": 0},
+        "GSM8K": {"questions": 3, "unreadable": 0, "cut_off": 0},
+    }
+    assert report.post_abliteration.benchmark_counts == {
+        "HellaSwag": {"questions": 4, "unreadable": 2},
+        "GSM8K": {"questions": 3, "unreadable": 1, "cut_off": 1},
+    }
