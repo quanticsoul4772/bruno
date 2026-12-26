@@ -2797,6 +2797,13 @@ class Model:
         # Shape: (n_layers, n_components, hidden_dim)
         directions = F.normalize(top_eigenvectors, p=2, dim=2)
 
+        # An eigenvector has no fixed sign, and the ensemble adds it to another direction.
+        # Point it from good to bad, so that rounding (e.g. another batch size) turns it only
+        # if it is almost at a right angle to that line.
+        mean_diff = (bad_means - good_means).unsqueeze(1)
+        turned = (directions * mean_diff).sum(dim=2, keepdim=True) < 0
+        directions = torch.where(turned, -directions, directions)
+
         return PCAExtractionResult(
             directions=directions,
             eigenvalues=top_eigenvalues,
