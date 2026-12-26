@@ -56,13 +56,13 @@ def run(responses, *names, samples=100):
     }
     # The specification makes sure that the benchmarks only use what the model has.
     model = MagicMock(spec=Model)
-    model.get_responses_batched.side_effect = responses
+    model.get_responses_with_retry.side_effect = responses
     model.tokenizer = lambda texts: {"input_ids": [text.split() for text in texts]}
     with patch(
         "bruno.benchmarks.load_dataset", lambda name, *_, **__: Dataset(datasets[name])
     ):
         results = BenchmarkSuite(model, list(names), samples).run_all()
-    calls = model.get_responses_batched.call_args_list
+    calls = model.get_responses_with_retry.call_args_list
     limits = {"hellaswag": 5, "arc_challenge": 5, "gsm8k": 512}
     assert [call.kwargs for call in calls] == [{"max_tokens": limits[n]} for n in names]
     return results, [call.args[0] for call in calls]

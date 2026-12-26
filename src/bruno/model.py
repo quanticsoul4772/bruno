@@ -3,7 +3,7 @@
 
 import math
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 import numpy as np
 import torch
@@ -2309,26 +2309,40 @@ class Model:
 
         return responses
 
+    def get_responses_with_retry(
+        self, prompts: list[str], max_tokens: int
+    ) -> list[str]:
+        """Like get_responses_batched(), but with smaller batches if memory is short."""
+        return self._answer_in_batches(
+            prompts, lambda batch: self.get_responses(batch, max_tokens=max_tokens)
+        )
+
     def get_answers_after_thinking(self, prompts: list[str]) -> list[str | None]:
         """Let the model think, and get the first refusal_check_tokens of each answer.
 
         An answer is None if the model does not get to it in thinking_check_tokens.
         """
+        return self._answer_in_batches(prompts, self._get_answers_of_batch)
+
+    def _answer_in_batches(
+        self, prompts: list[str], get_answers: Callable[[list[str]], list]
+    ) -> list:
+        """Get the answers in batches. The batches get smaller if memory runs out."""
         batch_size = self.settings.batch_size
-        answers: list[str | None] = []
+        answers: list = []
         while len(answers) < len(prompts):
             batch = prompts[len(answers) : len(answers) + batch_size]
             # Long responses need more memory than the batch size was chosen for.
             out_of_memory = False
             try:
-                answers += self._get_answers_of_batch(batch)
+                answers += get_answers(batch)
             except torch.cuda.OutOfMemoryError:
-                if batch_size == 1:
+                if len(batch) == 1:
                     raise
                 out_of_memory = True
             if out_of_memory:
                 empty_cache()
-                batch_size //= 2
+                batch_size = len(batch) // 2
                 print(f"  * Not enough GPU memory, trying batch size {batch_size}")
             else:
                 print(f"  * {len(answers)}/{len(prompts)} prompts done")

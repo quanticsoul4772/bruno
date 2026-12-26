@@ -649,16 +649,16 @@ class TestMMLUEvaluator:
             patch("bruno.validation.load_dataset", side_effect=load_dataset),
             patch("bruno.validation.print") as print_,
         ):
-            model.get_responses_batched.return_value = ["B", "B", "B", "A"]
+            model.get_responses_with_retry.return_value = ["B", "B", "B", "A"]
             before = validator.establish_baseline()
-            model.get_responses_batched.return_value = ["Based on", "The", "", "A"]
+            model.get_responses_with_retry.return_value = ["Based on", "The", "", "A"]
             after = validator.measure_post_abliteration()
             validator.print_summary()
 
         output = "\n".join(
             str(call.args[0]) for call in print_.call_args_list if call.args
         )
-        (prompts,), options = model.get_responses_batched.call_args
+        (prompts,), options = model.get_responses_with_retry.call_args
         asked = [prompt.rsplit("Question: ")[-1].split("\n")[0] for prompt in prompts]
         assert asked == ["Q1", "Q2", "Q3", "Q4"]
         assert options == {"max_tokens": 5}
@@ -730,7 +730,7 @@ class TestMMLUEvaluator:
 
         mock_model = MagicMock()
         # Return correct answers for first 2, wrong for last 2
-        mock_model.get_responses_batched.return_value = ["A", "B", "C", "D"]
+        mock_model.get_responses_with_retry.return_value = ["A", "B", "C", "D"]
 
         evaluator = MMLUEvaluator(
             model=mock_model,

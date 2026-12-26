@@ -39,7 +39,7 @@ def _score_choices(model: "Model", questions: list[dict]) -> float:
     """
     mmlu = MMLUEvaluator(model)
     prompts = [mmlu._format_few_shot_prompt([], question) for question in questions]
-    responses = model.get_responses_batched(prompts, max_tokens=5)
+    responses = model.get_responses_with_retry(prompts, max_tokens=5)
     empty_cache()
 
     answers = [mmlu._extract_answer(response) for response in responses]
@@ -159,7 +159,7 @@ class GSM8KEvaluator:
             "End your answer with the final number on its own line."
             for item in dataset
         ]
-        responses = self.model.get_responses_batched(
+        responses = self.model.get_responses_with_retry(
             prompts, max_tokens=GSM8K_MAX_TOKENS
         )
         empty_cache()
