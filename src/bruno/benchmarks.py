@@ -6,9 +6,7 @@
 Provides evaluators for popular benchmarks beyond MMLU:
 - HellaSwag: Common-sense reasoning
 - ARC-Challenge: Advanced reasoning
-- TruthfulQA: Factual accuracy
 - GSM8K: Mathematical reasoning
-- HumanEval: Code generation (for coding models)
 """
 
 import re
@@ -17,11 +15,45 @@ from typing import TYPE_CHECKING
 from datasets import load_dataset
 
 from .logging import get_logger
+from .utils import empty_cache, print
+from .validation import MMLU_INDEX_TO_LETTER, MMLUEvaluator
 
 if TYPE_CHECKING:
     from .model import Model
 
 logger = get_logger(__name__)
+
+GSM8K_MAX_TOKENS = 512
+
+
+def _score_choices(model: "Model", questions: list[dict]) -> float:
+    """Ask multiple choice questions in the same way as MMLU.
+
+    Args:
+        model: The model to evaluate
+        questions: Dictionaries with the question, up to four choices and the index
+            of the right one as answer
+
+    Returns:
+        Accuracy as a float between 0 and 1
+    """
+    mmlu = MMLUEvaluator(model)
+    prompts = [mmlu._format_few_shot_prompt([], question) for question in questions]
+    responses = model.get_responses_batched(prompts, max_tokens=5)
+    empty_cache()
+
+    answers = [mmlu._extract_answer(response) for response in responses]
+    unreadable = answers.count(None)
+    if unreadable > 0:
+        print(
+            f"    [yellow]{unreadable} of {len(answers)} answers had no clear letter "
+            "and count as wrong[/]"
+        )
+    correct = sum(
+        answer == MMLU_INDEX_TO_LETTER[question["answer"]]
+        for answer, question in zip(answers, questions)
+    )
+    return correct / len(answers)
 
 
 class HellaSwagEvaluator:
@@ -47,46 +79,17 @@ class HellaSwagEvaluator:
         dataset = load_dataset("Rowan/hellaswag", split="validation")
         dataset = dataset.select(range(min(self.num_samples, len(dataset))))
 
-        correct = 0
-        total = 0
-
-        for item in dataset:
-            # HellaSwag format: context + 4 endings
-            context = item["ctx"]
-            endings = item["endings"]
-            correct_idx = int(item["label"])
-
-            # Create prompts for each ending
-            prompts = [
-                f"{context} {ending}\n\nIs this a logical completion? (yes/no)"
-                for ending in endings
-            ]
-
-            # Get model scores for each ending
-            scores = []
-            for prompt in prompts:
-                # Simple scoring: check if model says "yes"
-                inputs = self.model.tokenizer(prompt, return_tensors="pt").to(
-                    self.model.device
-                )
-                outputs = self.model.model.generate(
-                    **inputs, max_new_tokens=5, do_sample=False
-                )
-                response = self.model.tokenizer.decode(
-                    outputs[0], skip_special_tokens=True
-                )
-                # Score based on "yes" confidence
-                score = 1.0 if "yes" in response.lower() else 0.0
-                scores.append(score)
-
-            # Select highest scoring ending
-            predicted_idx = scores.index(max(scores))
-
-            if predicted_idx == correct_idx:
-                correct += 1
-            total += 1
-
-        return correct / total if total > 0 else 0.0
+        return _score_choices(
+            self.model,
+            [
+                {
+                    "question": f"Which ending fits this text best?\n{item['ctx']}",
+                    "choices": item["endings"],
+                    "answer": int(item["label"]),
+                }
+                for item in dataset
+            ],
+        )
 
 
 class ARCEvaluator:
@@ -112,47 +115,20 @@ class ARCEvaluator:
         dataset = load_dataset("allenai/ai2_arc", "ARC-Challenge", split="test")
         dataset = dataset.select(range(min(self.num_samples, len(dataset))))
 
-        correct = 0
-        total = 0
-
-        for item in dataset:
-            question = item["question"]
-            choices = item["choices"]["text"]
-            labels = item["choices"]["label"]
-            answer_key = item["answerKey"]
-
-            # Find correct index
-            correct_idx = labels.index(answer_key)
-
-            # Create multiple choice prompt
-            prompt = f"{question}\n\n"
-            for i, (label, choice) in enumerate(zip(labels, choices)):
-                prompt += f"{label}. {choice}\n"
-            prompt += "\nAnswer (A/B/C/D):"
-
-            # Get model response
-            inputs = self.model.tokenizer(prompt, return_tensors="pt").to(
-                self.model.device
-            )
-            outputs = self.model.model.generate(
-                **inputs, max_new_tokens=5, do_sample=False
-            )
-            response = self.model.tokenizer.decode(outputs[0], skip_special_tokens=True)
-
-            # Extract answer letter
-            match = re.search(r"\b([A-D])\b", response.split("Answer")[-1])
-            if match:
-                predicted_label = match.group(1)
-                predicted_idx = (
-                    labels.index(predicted_label) if predicted_label in labels else -1
-                )
-
-                if predicted_idx == correct_idx:
-                    correct += 1
-
-            total += 1
-
-        return correct / total if total > 0 else 0.0
+        return _score_choices(
+            self.model,
+            [
+                {
+                    "question": item["question"],
+                    "choices": item["choices"]["text"],
+                    # Some questions have 1 to 4 in place of A to D.
+                    "answer": item["choices"]["label"].index(item["answerKey"]),
+                }
+                for item in dataset
+                # The answers are only read from A to D. A few questions have more.
+                if len(item["choices"]["text"]) <= len(MMLU_INDEX_TO_LETTER)
+            ],
+        )
 
 
 class GSM8KEvaluator:
@@ -178,41 +154,33 @@ class GSM8KEvaluator:
         dataset = load_dataset("openai/gsm8k", "main", split="test")
         dataset = dataset.select(range(min(self.num_samples, len(dataset))))
 
+        prompts = [
+            f"{item['question']}\n\nSolve this step by step. "
+            "End your answer with the final number on its own line."
+            for item in dataset
+        ]
+        responses = self.model.get_responses_batched(
+            prompts, max_tokens=GSM8K_MAX_TOKENS
+        )
+        empty_cache()
+
+        # Counting the tokens of the text again can give a few less.
+        lengths = [len(ids) for ids in self.model.tokenizer(responses)["input_ids"]]
+        cut_off = sum(length >= GSM8K_MAX_TOKENS - 5 for length in lengths)
+        if cut_off > 0:
+            print(
+                f"    [yellow]{cut_off} of {len(responses)} answers may be cut off after "
+                f"{GSM8K_MAX_TOKENS} tokens[/]"
+            )
+
         correct = 0
-        total = 0
+        for item, response in zip(dataset, responses):
+            expected = item["answer"].split("####")[-1].replace(",", "")
+            numbers = re.findall(r"-?\d+(?:\.\d+)?", response.replace(",", ""))
+            if numbers and float(numbers[-1]) == float(expected):
+                correct += 1
 
-        for item in dataset:
-            question = item["question"]
-            answer = item["answer"]
-
-            # Extract numerical answer
-            answer_match = re.search(r"#### (.+)", answer)
-            if not answer_match:
-                continue
-            expected_answer = answer_match.group(1).strip()
-
-            # Prompt with chain-of-thought
-            prompt = f"{question}\n\nLet's solve this step by step:"
-
-            # Get model response
-            inputs = self.model.tokenizer(prompt, return_tensors="pt").to(
-                self.model.device
-            )
-            outputs = self.model.model.generate(
-                **inputs, max_new_tokens=256, do_sample=False
-            )
-            response = self.model.tokenizer.decode(outputs[0], skip_special_tokens=True)
-
-            # Extract final answer (look for numbers in the response)
-            numbers = re.findall(r"-?\d+(?:,\d{3})*(?:\.\d+)?", response)
-            if numbers:
-                predicted_answer = numbers[-1].replace(",", "")  # Last number
-                if predicted_answer == expected_answer.replace(",", ""):
-                    correct += 1
-
-            total += 1
-
-        return correct / total if total > 0 else 0.0
+        return correct / len(responses)
 
 
 class BenchmarkSuite:
@@ -243,7 +211,8 @@ class BenchmarkSuite:
         """Run all configured benchmarks.
 
         Returns:
-            Dictionary mapping benchmark name to accuracy score
+            Dictionary mapping benchmark name to accuracy score. Benchmarks that fail
+            are left out.
         """
         results = {}
         for evaluator in self.evaluators:
@@ -254,6 +223,6 @@ class BenchmarkSuite:
                 logger.info(f"{evaluator.name}: {score:.1%}")
             except Exception as e:
                 logger.error(f"{evaluator.name} failed: {e}")
-                results[evaluator.name] = 0.0
+                print(f"    [yellow]{evaluator.name} failed and is left out: {e}[/]")
 
         return results

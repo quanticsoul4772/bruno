@@ -576,8 +576,13 @@ This is an abliterated version of {model_link} with reduced refusals while prese
             base_ext = validation_report.baseline.extended_benchmarks
             post_ext = validation_report.post_abliteration.extended_benchmarks
             show_mmlu = base_mmlu and post_mmlu and not mmlu_unclear
+            # If the original model has 0%, for example because none of its answers could
+            # be read, the benchmark doesn't show what the edit changed.
+            ext_names = [
+                name for name in sorted(base_ext) if name in post_ext and base_ext[name]
+            ]
 
-            if show_mmlu or (base_ext and post_ext):
+            if show_mmlu or ext_names:
                 sections.append("## Benchmarks\n")
                 sections.append("| Benchmark | This Model | Original Model | Delta |")
                 sections.append("| :-------- | :--------: | :------------: | :---: |")
@@ -605,16 +610,14 @@ This is an abliterated version of {model_link} with reduced refusals while prese
                             )
 
                 # Extended benchmarks (Feature 6)
-                if base_ext and post_ext:
-                    for bench_name in sorted(base_ext.keys()):
-                        if bench_name in post_ext:
-                            base_score = base_ext[bench_name] * 100
-                            post_score = post_ext[bench_name] * 100
-                            delta = post_score - base_score
-                            delta_str = f"{delta:+.1f}%" if delta != 0 else "0.0%"
-                            sections.append(
-                                f"| **{bench_name}** | {post_score:.1f}% | {base_score:.1f}% | {delta_str} |"
-                            )
+                for bench_name in ext_names:
+                    base_score = base_ext[bench_name] * 100
+                    post_score = post_ext[bench_name] * 100
+                    delta = post_score - base_score
+                    delta_str = f"{delta:+.1f}%" if delta != 0 else "0.0%"
+                    sections.append(
+                        f"| **{bench_name}** | {post_score:.1f}% | {base_score:.1f}% | {delta_str} |"
+                    )
 
                 sections.append("")
 

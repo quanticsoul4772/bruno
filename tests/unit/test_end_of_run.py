@@ -331,6 +331,33 @@ def test_card_shows_other_benchmarks_without_mmlu(mmlu):
     assert ("MMLU (average)" in card) is mmlu
 
 
+@pytest.mark.parametrize(
+    ("before", "after", "shown"),
+    [
+        ({"ARC": 0.5}, {"ARC": 0.0}, True),
+        ({"ARC": 0.0}, {"ARC": 0.0}, False),
+        ({"ARC": 0.5}, {"GSM8K": 0.5}, False),
+    ],
+)
+def test_card_only_shows_benchmarks_that_can_be_compared(before, after, shown):
+    report = make_report()
+    for metrics, scores in (
+        (report.baseline, before),
+        (report.post_abliteration, after),
+    ):
+        metrics.extended_benchmarks = scores
+        metrics.mmlu_scores = {}
+    card = get_readme_intro(
+        MagicMock(model="org/tiny", max_kl_divergence=0.3),
+        MagicMock(user_attrs=OTHER_TRIAL),
+        8,
+        [],
+        validation_report=report,
+    )
+    assert ("| **ARC** | 0.0% | 50.0% | -50.0% |" in card) is shown
+    assert ("## Benchmarks" in card) is shown
+
+
 @pytest.mark.parametrize("benchmarks", [{}, {"GSM8K": 0.5}])
 @pytest.mark.parametrize(
     ("before", "after", "unreadable"),
