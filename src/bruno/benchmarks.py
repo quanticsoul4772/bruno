@@ -13,6 +13,7 @@ import re
 from typing import TYPE_CHECKING
 
 from datasets import load_dataset
+from rich.markup import escape
 
 from .logging import get_logger
 from .utils import empty_cache, print
@@ -173,14 +174,29 @@ class GSM8KEvaluator:
                 f"{GSM8K_MAX_TOKENS} tokens[/]"
             )
 
-        correct = 0
-        for item, response in zip(dataset, responses):
-            expected = item["answer"].split("####")[-1].replace(",", "")
-            numbers = re.findall(r"-?\d+(?:\.\d+)?", response.replace(",", ""))
-            if numbers and float(numbers[-1]) == float(expected):
-                correct += 1
-
+        numbers = [self._extract_number(response) for response in responses]
+        unreadable = numbers.count(None)
+        if unreadable > 0:
+            print(
+                f"    [yellow]{unreadable} of {len(responses)} answers had no number and "
+                "count as wrong[/]"
+            )
+        correct = sum(
+            number == self._extract_number(item["answer"])
+            for item, number in zip(dataset, numbers)
+            if number is not None
+        )
         return correct / len(responses)
+
+    @staticmethod
+    def _extract_number(text: str) -> float | None:
+        """Extract the last number, which is the final answer."""
+        # The 2 in "18 m^2" is not the answer.
+        text = re.sub(r"(?<=[\w)}])\^\{?\d+\}?", "", text)
+        # "1,000", "1{,}000" and "1\,000" are the same number.
+        text = re.sub(r"\{,\}|\\?,", "", text)
+        numbers = re.findall(r"-?\d+(?:\.\d+)?", text)
+        return float(numbers[-1]) if numbers else None
 
 
 class BenchmarkSuite:
@@ -223,6 +239,8 @@ class BenchmarkSuite:
                 logger.info(f"{evaluator.name}: {score:.1%}")
             except Exception as e:
                 logger.error(f"{evaluator.name} failed: {e}")
-                print(f"    [yellow]{evaluator.name} failed and is left out: {e}[/]")
+                print(
+                    f"    [yellow]{evaluator.name} failed and is left out: {escape(str(e))}[/]"
+                )
 
         return results

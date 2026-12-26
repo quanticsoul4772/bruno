@@ -511,6 +511,7 @@ class Settings(BaseSettings):
 
     benchmark_samples: int = Field(
         default=100,
+        ge=1,
         description="Number of samples per extended benchmark.",
     )
 
