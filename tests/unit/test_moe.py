@@ -2,16 +2,24 @@
 
 """Mixture-of-experts ablation on small models of the real Transformers classes."""
 
+import weakref
+from itertools import chain, repeat
 from unittest.mock import MagicMock
 
 import pytest
 import torch
 import transformers
+from optuna.trial import TrialState
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import PreTrainedTokenizerFast
 
 from bruno.config import Settings
-from bruno.exceptions import ModelInferenceError, MoEAbliterationError
+from bruno.exceptions import (
+    AbliterationError,
+    BatchSizeError,
+    ModelInferenceError,
+    MoEAbliterationError,
+)
 from bruno.model import (
     AbliterationParameters,
     Model,
@@ -340,6 +348,72 @@ def test_failed_tracking_raises(build, directions, monkeypatch):
         two_stage(model, directions)
 
 
+@pytest.mark.parametrize(
+    "track",
+    [
+        "track_expert_activations",
+        "_track_expert_activations_per_prompt",
+        "setup_moe_targeting",
+    ],
+)
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (torch.cuda.OutOfMemoryError("failed batch"), torch.cuda.OutOfMemoryError),
+        (RuntimeError("failed batch"), MoEAbliterationError),
+    ],
+)
+def test_failed_prompt_while_tracking_is_not_skipped(track, error, expected, build):
+    """Otherwise the edit depends on the prompts that worked."""
+    model = build("Qwen3Moe", batch_size=1)
+    result = model.generate(PROMPTS[:1], max_new_tokens=1)
+    model.generate = MagicMock(side_effect=[result, error] + [result] * len(PROMPTS))
+    with pytest.raises(expected, match="failed batch"):
+        getattr(model, track)(PROMPTS)
+    for layer in model.get_layers():
+        assert not get_router(layer)._forward_hooks
+
+
+@pytest.mark.parametrize(
+    ("track", "failing"),
+    [
+        ("track_expert_activations", "torch.bincount"),
+        ("_track_expert_activations_per_prompt", "bruno.model.get_selected_experts"),
+    ],
+)
+def test_layer_is_not_left_out_if_its_experts_cannot_be_read(
+    track, failing, build, monkeypatch
+):
+    model = build("Qwen3Moe")
+    monkeypatch.setattr(failing, MagicMock(side_effect=RuntimeError("failed layer")))
+    with pytest.raises(MoEAbliterationError, match="failed layer"):
+        getattr(model, track)(PROMPTS)
+
+
+def test_layer_is_not_left_out_if_its_experts_cannot_be_read_once(build, monkeypatch):
+    model = build("Qwen3Moe")
+    calls = []
+
+    def fail_once(output):
+        calls.append(True)
+        if len(calls) == 1:
+            raise RuntimeError("failed layer")
+        return get_selected_experts(output)
+
+    monkeypatch.setattr("bruno.model.get_selected_experts", fail_once)
+    with pytest.raises(MoEAbliterationError, match="at layer 0: failed layer"):
+        model.track_expert_activations(PROMPTS)
+
+
+def test_failed_batch_after_the_gate_edits_is_not_skipped(build, directions):
+    model = build("Qwen3Moe", batch_size=1)
+    result = model.generate(PROMPTS[:1], max_new_tokens=1)
+    results = chain([result, RuntimeError("failed batch")], repeat(result))
+    model.generate = MagicMock(side_effect=results)
+    with pytest.raises(MoEAbliterationError, match="failed batch"):
+        two_stage(model, directions)
+
+
 def test_inaccessible_experts_raise_before_the_first_edit(
     build, directions, monkeypatch
 ):
@@ -451,6 +525,90 @@ def test_run_falls_back_to_clean_weights(failure, build, directions, run_trial):
         run_trial(model.settings, model, result, MagicMock())
 
 
+@pytest.mark.parametrize(
+    "failing", ["abliterate_moe_two_stage", "abliterate_moe_targeted"]
+)
+def test_memory_of_a_failed_pass_is_free_before_the_fallback(
+    failing, build, directions, run_trial
+):
+    model = build(
+        "Qwen3Moe",
+        use_two_stage_moe_abliteration=failing == "abliterate_moe_two_stage",
+        **RUN_SETTINGS,
+    )
+    memory, in_use = [], []
+
+    def fail(*args, **kwargs):
+        tensor = torch.zeros(1)
+        memory.append(weakref.ref(tensor))
+        raise MoEAbliterationError
+
+    reload_model = model.reload_model
+
+    def check_memory():
+        in_use.extend(ref() is not None for ref in memory)
+        reload_model()
+
+    setattr(model, failing, fail)
+    model.reload_model = check_memory
+    result = DirectionExtractionResult(
+        refusal_directions=directions, use_multi_direction=False
+    )
+    run_trial(model.settings, model, result, MagicMock())
+    assert in_use == [False]
+
+
+def test_out_of_memory_before_the_trials_names_the_batch_size(
+    build, directions, run_trial
+):
+    model = build("Qwen3Moe", **RUN_SETTINGS)
+    model.setup_moe_targeting = MagicMock(side_effect=torch.cuda.OutOfMemoryError)
+    result = DirectionExtractionResult(
+        refusal_directions=directions, use_multi_direction=False
+    )
+    with pytest.raises(BatchSizeError, match="Try reducing batch_size"):
+        run_trial(model.settings, model, result, MagicMock())
+
+
+@pytest.mark.parametrize("state", [TrialState.COMPLETE, TrialState.FAIL])
+def test_failed_tracking_before_the_trials_ends_the_run(
+    state, build, directions, run_trial
+):
+    """main() advises other settings after an MoEAbliterationError."""
+    model = build("Qwen3Moe", **RUN_SETTINGS)
+    model.setup_moe_targeting = MagicMock(side_effect=MoEAbliterationError("x"))
+    result = DirectionExtractionResult(
+        refusal_directions=directions, use_multi_direction=False
+    )
+    with pytest.raises(AbliterationError, match="^x") as error:
+        run_trial(
+            model.settings,
+            model,
+            result,
+            MagicMock(),
+            saved_trials=[MagicMock(state=state)],
+        )
+    finished = state == TrialState.COMPLETE
+    assert isinstance(error.value, MoEAbliterationError) != finished
+    assert ("Run the same command again" in str(error.value)) == finished
+
+
+@pytest.mark.parametrize("error", [torch.cuda.OutOfMemoryError, MoEAbliterationError])
+def test_failed_routing_check_does_not_end_the_run(
+    error, build, directions, run_trial, capsys
+):
+    model = build("Qwen3Moe", use_two_stage_moe_abliteration=False, **RUN_SETTINGS)
+    model.check_routing_health = MagicMock(side_effect=error("x"))
+    result = DirectionExtractionResult(
+        refusal_directions=directions, use_multi_direction=False
+    )
+    trial = MagicMock()
+    run_trial(model.settings, model, result, trial)
+    assert run_trial.scores == [(0.0, 0.0)]
+    assert trial.user_attrs["failed_moe_passes"] == []
+    assert "Routing was not checked: x" in capsys.readouterr().out
+
+
 def test_failed_trial_keeps_the_targets_for_later_trials(
     build, directions, run_trial, monkeypatch
 ):
@@ -515,8 +673,8 @@ def test_restored_model_has_the_scored_weights(
     assert "does not match" not in capsys.readouterr().out
 
 
-def test_warns_if_the_scored_weights_cannot_be_restored(
-    build, directions, run_trial, capsys
+def test_model_is_not_saved_if_the_scored_weights_cannot_be_restored(
+    build, directions, run_trial
 ):
     model = build(
         "Qwen3Moe",
@@ -536,6 +694,10 @@ def test_warns_if_the_scored_weights_cannot_be_restored(
     result = DirectionExtractionResult(
         refusal_directions=directions, use_multi_direction=False
     )
-    run_trial(model.settings, model, result, MagicMock())
+    with pytest.raises(AbliterationError, match="does not match the scores") as error:
+        run_trial(model.settings, model, result, MagicMock())
+    # main() advises other settings after this error, but the scores need the same ones.
+    assert not isinstance(error.value, MoEAbliterationError)
+    assert "Try again with the same settings" in str(error.value)
     assert len(calls) == 2
-    assert "does not match" in capsys.readouterr().out
+    run_trial.save.assert_not_called()

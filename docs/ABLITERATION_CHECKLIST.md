@@ -71,7 +71,7 @@ To upload it, see [HUGGINGFACE_DEPLOYMENT_GUIDE.md](HUGGINGFACE_DEPLOYMENT_GUIDE
 
 ## Out of memory
 
-When scoring a trial runs out of GPU memory, bruno reloads the model, halves the batch size and goes on with the next trial. The run stops at the third time. Finished trials are kept, so the same command resumes the run.
+When editing or scoring a trial runs out of GPU memory, bruno skips the trial, halves the batch size and goes on with the next one. The run stops at the third time, or at once if the model itself cannot be loaded again. Finished trials are kept, so the same command resumes the run.
 
 | Problem | Try |
 |---------|-----|
