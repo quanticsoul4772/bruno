@@ -552,7 +552,7 @@ class MMLUEvaluator:
         ]
 
         # Get responses (limit tokens since we only need the answer letter)
-        responses = self.model.get_responses_batched(prompts, max_tokens=5)
+        responses = self.model.get_responses_with_retry(prompts, max_tokens=5)
 
         # Clear GPU cache after batch processing to prevent memory accumulation
         empty_cache()

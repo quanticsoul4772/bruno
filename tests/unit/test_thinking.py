@@ -240,31 +240,49 @@ def test_markers_of_real_models(prompt, answer):
     assert Model._remove_thinking("", f"{start}Hm") == ""
 
 
-def test_check_uses_smaller_batches_if_memory_is_short(load_model, monkeypatch):
+@pytest.mark.parametrize("thinking", [True, False])
+def test_batches_get_smaller_if_memory_is_short(load_model, monkeypatch, thinking):
     model = load_model("<think>")
-    model.settings.batch_size = 4
-    sizes = []
+    model.settings.batch_size = 8
+    steps = []
 
-    def think(input_ids, **_):
-        sizes.append(len(input_ids))
-        if len(input_ids) > limit:
-            raise torch.cuda.OutOfMemoryError
+    def respond(input_ids, max_new_tokens, **_):
+        assert max_new_tokens == (
+            model.settings.thinking_check_tokens if thinking else 7
+        )
+        steps.append(len(input_ids))
+        # w15 needs more memory
+        if len(input_ids) > (limit - 2 if 15 in input_ids else limit):
+            raise error
         # The answer is the prompt
         end = model.tokenizer("</think>", return_tensors="pt")["input_ids"]
-        end = end.expand(len(input_ids), 1)
+        end = end.expand(len(input_ids), int(thinking))
         return torch.cat([input_ids, end, input_ids], dim=1)
 
-    monkeypatch.setattr(model.model, "generate", think)
-    prompts = ["w10", "w11", "w12", "w13", "w14"]
-    limit = 2
-    answers = model.get_answers_after_thinking(prompts)
-    assert answers == [f"w9 {prompt} w3" for prompt in prompts]
-    assert sizes == [4, 2, 2, 1]
-    assert model.settings.batch_size == 4
+    def get_answers():
+        if thinking:
+            return model.get_answers_after_thinking(prompts)
+        return model.get_responses_with_retry(prompts, max_tokens=7)
+
+    monkeypatch.setattr(model.model, "generate", respond)
+    monkeypatch.setattr("bruno.model.empty_cache", lambda: steps.append("empty"))
+    prompts = [f"w{i}" for i in range(10, 17)]
+    error = torch.cuda.OutOfMemoryError
+    limit = 3
+    assert get_answers() == [f"w9 {prompt} w3" for prompt in prompts]
+    assert steps == [7, "empty", 3, 3, "empty", 1, 1, 1, 1]
+    assert model.settings.batch_size == 8
 
     limit = 0
-    with pytest.raises(torch.cuda.OutOfMemoryError):
-        model.get_answers_after_thinking(prompts)
+    with pytest.raises(error):
+        get_answers()
+
+    # Other errors are not tried again
+    error = KeyboardInterrupt
+    steps.clear()
+    with pytest.raises(error):
+        get_answers()
+    assert steps == [7]
 
 
 @pytest.fixture
