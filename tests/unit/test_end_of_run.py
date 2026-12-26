@@ -1,5 +1,6 @@
 """Tests for what happens after the trials: summary and upload."""
 
+import math
 import weakref
 from contextlib import nullcontext
 from unittest.mock import DEFAULT, MagicMock, patch
@@ -9,7 +10,12 @@ import torch
 
 import bruno.main
 from bruno.config import Settings
-from bruno.exceptions import BatchSizeError
+from bruno.exceptions import (
+    BatchSizeError,
+    MoEAbliterationError,
+    ResidualExtractionError,
+    WeightModificationError,
+)
 from bruno.phases import DirectionExtractionResult
 from bruno.summary import AbliterationSummary
 from bruno.utils import get_readme_intro
@@ -426,6 +432,92 @@ def test_run_goes_on_after_out_of_memory(run_to_end, n_errors, batch_size):
         run_to_end(trials={"n_trials": 4, "on_score": on_score}, batch_size=8)
     assert len(sizes) == (3 if n_errors == 3 else 4)
     assert sizes[-1] == batch_size
+
+
+@pytest.mark.parametrize("step", ["edit", "residuals", "score"])
+def test_run_goes_on_with_clean_weights_after_out_of_memory(
+    run_to_end, run_trial, step
+):
+    steps = []
+    memory = []
+
+    def fail():
+        error = torch.cuda.OutOfMemoryError()
+        error.tensor = torch.zeros(1)
+        memory.append(weakref.ref(error.tensor))
+        if step == "residuals":
+            raise ResidualExtractionError from error
+        # The error of a thread refers to itself, so it stays until garbage is collected.
+        error.reference = error
+        raise error
+
+    def abliterate(*_, **__):
+        steps.append("edit")
+        if step != "score" and not memory:
+            fail()
+
+    def on_score():
+        steps.append("score")
+        if step == "score" and not memory:
+            fail()
+
+    def reload_model():
+        steps.append("reload")
+        assert all(ref() is None for ref in memory), "the memory is not free"
+
+    run_to_end(
+        trials={"n_trials": 2, "on_score": on_score},
+        model_calls={"abliterate": abliterate, "reload_model": reload_model},
+    )
+    failed = ["reload", "edit"] + ["score"] * (step == "score")
+    assert steps == failed + ["reload", "edit", "score"]
+    assert all(map(math.isnan, run_trial.scores[0]))
+    assert run_trial.scores[1] == (0.0, 0.0)
+
+
+@pytest.mark.parametrize(
+    "error", [MoEAbliterationError, ResidualExtractionError, WeightModificationError]
+)
+def test_run_ends_after_another_error_in_a_trial(run_to_end, error):
+    with pytest.raises(error):
+        run_to_end(
+            trials={"n_trials": 2},
+            model_calls={"abliterate.side_effect": [error, None]},
+        )
+
+
+@pytest.mark.parametrize(
+    ("storage", "expected"),
+    [("sqlite:///x.db", "Run the same command again"), ("", "The trials are lost")],
+)
+def test_run_ends_if_the_model_cannot_be_loaded_again(
+    run_to_end, capsys, storage, expected
+):
+    """With cache_weights off, the next trial would have no model."""
+    model_calls = {
+        "model": None,
+        "reload_model.side_effect": torch.cuda.OutOfMemoryError,
+    }
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        run_to_end(trials={"n_trials": 2}, model_calls=model_calls, storage=storage)
+    output = " ".join(capsys.readouterr().out.split())
+    assert "Out of GPU memory while loading the model" in output
+    assert expected in output
+
+
+@pytest.mark.parametrize("enable_validation", [False, True])
+def test_auto_select_does_not_save_a_partly_edited_model(
+    run_to_end, run_trial, enable_validation
+):
+    error = torch.cuda.OutOfMemoryError
+    with patch("bruno.main.AbliterationValidator") as validator, pytest.raises(error):
+        run_to_end(
+            auto_select=True,
+            enable_validation=enable_validation,
+            model_calls={"abliterate.side_effect": [DEFAULT, error, DEFAULT]},
+        )
+    validator.return_value.measure_post_abliteration.assert_not_called()
+    run_trial.save.assert_not_called()
 
 
 @pytest.mark.parametrize(

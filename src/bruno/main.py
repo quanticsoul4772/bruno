@@ -72,7 +72,7 @@ from .constants import (
     LayerPos,
     Memory,
 )
-from .error_tracker import error_tracker, record_suppressed_error
+from .error_tracker import error_tracker
 from .evaluator import Evaluator
 from .exceptions import (
     AbliterationError,
@@ -886,7 +886,23 @@ def run():
     # MoE Router-Aware Expert Targeting Setup
     moe_targeted_experts: dict[int, list[int]] | None = None
     if model.should_use_moe_targeting():
-        moe_targeted_experts = model.setup_moe_targeting(bad_prompts)
+        try:
+            moe_targeted_experts = model.setup_moe_targeting(bad_prompts)
+        except torch.cuda.OutOfMemoryError as e:
+            raise BatchSizeError(
+                "Out of GPU memory while tracking which experts the model uses. "
+                "Try reducing batch_size or max_batch_size."
+            ) from e
+        except MoEAbliterationError as e:
+            if not any(
+                t.state == optuna.trial.TrialState.COMPLETE for t in study.trials
+            ):
+                raise
+            # Not an MoEAbliterationError, because main() then advises other settings.
+            raise AbliterationError(
+                f"{e}. The finished trials only fit the settings they were scored with. "
+                "Run the same command again without a change."
+            ) from e
         if moe_targeted_experts:  # Non-empty dict means we have targets
             print("[green]MoE router-aware targeting enabled[/green]")
             feature_tracker.activate(
@@ -993,13 +1009,21 @@ def run():
             )
             print(f"  * Abliterated {gates_ablated} MoE gates")
 
-            # Check routing health after gate ablation
-            if not model.check_routing_health(bad_prompts[:20]):
+            # Check routing health after gate ablation. This does not change the model, so
+            # the trial goes on if the check fails.
+            try:
+                healthy = model.check_routing_health(bad_prompts[:20])
+            except (torch.cuda.OutOfMemoryError, MoEAbliterationError) as e:
+                print(f"[yellow]  * Warning: Routing was not checked: {e}[/yellow]")
+                return
+            if not healthy:
                 print(
                     "[yellow]  * Warning: Routing collapsed after gate ablation[/yellow]"
                 )
                 logger.warning("Routing collapsed after gate ablation")
 
+        # Errors of earlier steps are gone here, so their memory can be freed.
+        empty_cache()
         if not skip_reload:
             model.reload_model()
 
@@ -1089,9 +1113,10 @@ def run():
                     print(f"[red]  * Two-stage MoE abliteration failed: {e}[/red]")
                     print("[yellow]  * Falling back to single-pass mode...[/yellow]")
                     failed_moe_passes.append("two_stage")
-                    model.reload_model()  # Undo the gate edits
                 else:
                     return failed_moe_passes  # Two-stage handles all abliteration
+                # Undo the gate edits. The error is gone here, so its memory is free.
+                model.reload_model()
 
             # Single-pass MoE abliteration: gate ablation followed by targeted expert ablation
             if settings.use_gate_abliteration:
@@ -1127,13 +1152,14 @@ def run():
                 print(f"[red]  * MoE abliteration failed: {e}[/red]")
                 print("[yellow]  * Falling back to standard abliteration...[/yellow]")
                 failed_moe_passes.append("targeted")
-                # Undo the partial edits, but not the gate edits that came before. Keep
-                # the targets, so that other trials still use them.
-                model.reload_model()
-                if settings.use_gate_abliteration:
-                    abliterate_moe_gates()
             else:
                 return failed_moe_passes  # MoE targeting handles all abliteration
+            # Undo the partial edits, but not the gate edits that came before. Keep the
+            # targets, so that other trials still use them. The error is gone here, so
+            # its memory is free.
+            model.reload_model()
+            if settings.use_gate_abliteration:
+                abliterate_moe_gates()
 
         # Phase 6: Circuit-level ablation (if enabled and has circuits)
         if settings.use_circuit_ablation and refusal_circuits:
@@ -1286,7 +1312,11 @@ def run():
     def restore_scored_trial(
         trial_params: dict[str, AbliterationParameters], trial: Trial | FrozenTrial
     ) -> None:
-        """Restore the model of a finished trial with the edits that were scored."""
+        """Restore the model of a finished trial with the edits that were scored.
+
+        Raises:
+            AbliterationError: If an MoE pass fails that worked when it was scored
+        """
         scored = trial.user_attrs.get("failed_moe_passes", [])
         restored = restore_and_abliterate_trial(
             trial_params,
@@ -1297,14 +1327,26 @@ def run():
             failed_moe_passes=scored,
         )
         if restored != scored:
-            print(
-                "[red]An MoE pass failed that worked when this trial was scored. "
-                "The restored model does not match the scores of the trial.[/]"
+            # Not an MoEAbliterationError, because main() then advises other settings.
+            raise AbliterationError(
+                "An MoE pass failed that worked when this trial was scored. "
+                "The restored model does not match the scores of the trial. "
+                "Try again with the same settings. If storage is on, the trials are "
+                "saved, and the same command uses them."
             )
 
     trial_index = 0
     start_time = time.perf_counter()
     oom_count = 0
+
+    def print_trials_after_error() -> None:
+        """Say how to continue after an error that ends the run."""
+        if settings.storage:
+            print(
+                "[yellow]The trials are saved. Run the same command again to continue.[/]"
+            )
+        else:
+            print("[yellow]The trials are lost, because storage is off.[/]")
 
     def objective(trial: Trial) -> tuple[float, float]:
         nonlocal trial_index
@@ -1398,35 +1440,30 @@ def run():
             print(f"  * {name} = [bold]{value}[/]")
         print("* Reloading model...")
         print("* Abliterating...")
-        failed_moe_passes = restore_and_abliterate_trial(
-            parameters, direction_index, skip_reload=False, gate_strength=gate_strength
-        )
-        trial.set_user_attr("failed_moe_passes", failed_moe_passes)
-
-        print("* Evaluating...")
         try:
+            failed_moe_passes = restore_and_abliterate_trial(
+                parameters,
+                direction_index,
+                skip_reload=False,
+                gate_strength=gate_strength,
+            )
+            trial.set_user_attr("failed_moe_passes", failed_moe_passes)
+
+            print("* Evaluating...")
             score, kl_divergence, refusals = evaluator.get_score()
-        except torch.cuda.OutOfMemoryError as e:
+        except (torch.cuda.OutOfMemoryError, ResidualExtractionError) as e:
+            if isinstance(e, ResidualExtractionError) and not isinstance(
+                e.__cause__, torch.cuda.OutOfMemoryError
+            ):
+                raise
+            if model.model is None:
+                # Loading it from disk failed. A smaller batch size does not help.
+                print("[red]Out of GPU memory while loading the model[/]")
+                print_trials_after_error()
+                raise
+
             nonlocal oom_count
             oom_count += 1
-
-            # Clear GPU memory aggressively
-            empty_cache()
-            try:
-                model.reload_model()  # Reload to reset model state
-            except Exception as reload_error:
-                # Track but don't fail - model state may be inconsistent
-                record_suppressed_error(
-                    error=reload_error,
-                    context="oom_recovery_model_reload",
-                    module="main",
-                    severity="warning",
-                    details={
-                        "oom_count": oom_count,
-                        "advice": "Model state may be inconsistent, subsequent trials may produce unexpected results",
-                    },
-                )
-            empty_cache()
 
             mem_info = get_gpu_memory_info()
             print(f"[red]GPU OOM detected (attempt {oom_count}/{MAX_OOM_RETRIES})[/]")
@@ -1436,12 +1473,7 @@ def run():
 
             if oom_count >= MAX_OOM_RETRIES:
                 print(f"[red]Repeated OOM errors ({oom_count})[/]")
-                if settings.storage:
-                    print(
-                        "[yellow]The trials are saved. Run the same command again to continue.[/]"
-                    )
-                else:
-                    print("[yellow]The trials are lost, because storage is off.[/]")
+                print_trials_after_error()
                 raise BatchSizeError(
                     f"Out of GPU memory after {oom_count} attempts. "
                     "Try reducing batch_size or max_batch_size, or use a GPU with more VRAM."

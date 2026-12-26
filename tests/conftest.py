@@ -123,7 +123,7 @@ def run_trial():
     It returns after the trials. With settings.auto_select or menu, it runs to the
     end instead, but does not save the model. menu has the answers for the menus.
     on_score is called when a trial is scored. best_trials replaces the trials that
-    the study returns as the best ones.
+    the study returns as the best ones. saved_trials are in the study at the start.
     """
     from bruno.main import run
 
@@ -140,6 +140,7 @@ def run_trial():
         menu=(),
         count_thinking_refusals=None,
         best_trials=None,
+        saved_trials=(),
     ):
         def run_optimization(study, objective, *_):
             trial.suggest_categorical.return_value = "per layer"
@@ -149,8 +150,9 @@ def run_trial():
             trial.set_user_attr.side_effect = lambda k, v: trial.user_attrs.update(
                 {k: v}
             )
+            run_trial.scores = []
             for _ in range(n_trials):
-                objective(trial)
+                run_trial.scores.append(objective(trial))
             if not settings.auto_select and not menu:
                 raise Done
             study.best_trials = study.trials = (
@@ -179,11 +181,14 @@ def run_trial():
                 "bruno.main.extract_sacred_directions",
                 side_effect=lambda model, result, **_: result,
             ),
-            patch("bruno.main.create_study", return_value=MagicMock(trials=[])),
+            patch(
+                "bruno.main.create_study",
+                return_value=MagicMock(trials=list(saved_trials)),
+            ),
             patch("bruno.main.enqueue_warm_start_trials", return_value=True),
             patch("bruno.main.get_trial_parameters", return_value={}),
             patch("bruno.main.run_optimization", side_effect=run_optimization),
-            patch("bruno.main.save_model_local"),
+            patch("bruno.main.save_model_local") as save,
             patch("bruno.main.questionary.select") as select,
             suppress(Done),
         ):
@@ -196,6 +201,7 @@ def run_trial():
             evaluator.return_value.count_thinking_refusals = count_thinking_refusals
             evaluator.return_value.can_check_thinking = bool(count_thinking_refusals)
             run_trial.select = select
+            run_trial.save = save
             select.return_value.ask.side_effect = menu
             run()
 

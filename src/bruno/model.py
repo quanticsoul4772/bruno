@@ -1738,7 +1738,10 @@ class Model:
                 - 'errors_suppressed': Number of non-fatal errors encountered
 
         Raises:
-            WeightModificationError: If critical error occurs during weight modification
+            WeightModificationError: If the inputs are not valid or a matrix cannot be
+                edited. Some matrices may be edited already, so reload the model before
+                using it.
+            torch.cuda.OutOfMemoryError: As above, if GPU memory runs out
         """
         stats = {
             "layers_processed": 0,
@@ -1810,38 +1813,9 @@ class Model:
         device_projectors_cache: dict[torch.device, Tensor] = {}
 
         def get_device_projector(projector: Tensor, device: torch.device) -> Tensor:
-            """Get device-specific projector with OOM protection.
-
-            Returns:
-                Projector on specified device, or CPU fallback if OOM
-            """
+            """Get the projector on the device of a matrix."""
             if device not in device_projectors_cache:
-                try:
-                    device_projectors_cache[device] = projector.to(device)
-                except torch.cuda.OutOfMemoryError:
-                    # OOM during transfer - use CPU fallback
-                    empty_cache()
-                    record_suppressed_error(
-                        error=None,
-                        context="abliterate_projector_transfer",
-                        module="model",
-                        severity="warning",
-                        details={
-                            "device": str(device),
-                            "reason": "GPU OOM, using CPU fallback",
-                        },
-                    )
-                    logger.warning(
-                        f"GPU OOM transferring projector to {device}. Using CPU fallback."
-                    )
-                    device_projectors_cache[device] = projector.to("cpu")
-                    stats["errors_suppressed"] += 1
-                except RuntimeError as e:
-                    if "CUDA" in str(e) or "cuda" in str(e):
-                        raise WeightModificationError(
-                            f"CUDA error transferring projector to {device}: {e}"
-                        ) from e
-                    raise
+                device_projectors_cache[device] = projector.to(device)
             return device_projectors_cache[device]
 
         # Log which ablation mode is being used (prevents silent failure confusion)
@@ -1992,42 +1966,12 @@ class Model:
                             stats["matrices_modified"] += 1
                             layer_modified = True
 
-                    except torch.cuda.OutOfMemoryError as e:
-                        record_suppressed_error(
-                            error=e,
-                            context="abliterate_matrix_oom",
-                            module="model",
-                            severity="error",
-                            details={
-                                "layer_index": layer_index,
-                                "component": component,
-                                "matrix_idx": matrix_idx,
-                            },
-                            include_traceback=True,
-                        )
-                        empty_cache()
-                        stats["errors_suppressed"] += 1
-                        # Continue to next matrix - partial abliteration is better than none
+                    except torch.cuda.OutOfMemoryError:
+                        raise
                     except RuntimeError as e:
-                        error_msg = str(e).lower()
-                        if "shape" in error_msg or "size" in error_msg:
-                            raise WeightModificationError(
-                                f"Shape mismatch during abliteration at layer {layer_index}, "
-                                f"component '{component}', matrix {matrix_idx}: {e}"
-                            ) from e
-                        record_suppressed_error(
-                            error=e,
-                            context="abliterate_matrix_error",
-                            module="model",
-                            severity="error",
-                            details={
-                                "layer_index": layer_index,
-                                "component": component,
-                                "matrix_idx": matrix_idx,
-                            },
-                            include_traceback=True,
-                        )
-                        stats["errors_suppressed"] += 1
+                        raise WeightModificationError(
+                            f"Cannot edit {component} at layer {layer_index}, matrix {matrix_idx}: {e}"
+                        ) from e
 
             if layer_modified:
                 stats["layers_processed"] += 1
@@ -3176,6 +3120,10 @@ class Model:
 
         Returns:
             Tuple of (rounds_performed, list of KL values per round, aggregated stats)
+
+        Raises:
+            WeightModificationError, torch.cuda.OutOfMemoryError: As in abliterate()
+            ResidualExtractionError: If the directions of a round cannot be measured
         """
         kl_values = []
         aggregated_stats = {
@@ -3189,21 +3137,8 @@ class Model:
             print(f"  * Iterative ablation round {round_idx + 1}/{max_rounds}...")
 
             # Extract residual directions from current model state
-            try:
-                good_residuals = self.get_residuals_batched(good_prompts)
-                bad_residuals = self.get_residuals_batched(bad_prompts)
-            except ResidualExtractionError as e:
-                record_suppressed_error(
-                    error=e,
-                    context="abliterate_iterative_residuals",
-                    module="model",
-                    severity="error",
-                    details={"round_idx": round_idx},
-                    include_traceback=True,
-                )
-                aggregated_stats["errors_suppressed"] += 1
-                logger.error(f"Residual extraction failed at round {round_idx}: {e}")
-                break
+            good_residuals = self.get_residuals_batched(good_prompts)
+            bad_residuals = self.get_residuals_batched(bad_prompts)
 
             # Compute raw difference BEFORE normalization for magnitude check
             raw_difference = bad_residuals.mean(dim=0) - good_residuals.mean(dim=0)
@@ -3228,39 +3163,26 @@ class Model:
                 break
 
             # Ablate this round's directions (per-layer mode)
-            try:
-                round_stats = self.abliterate(
-                    refusal_directions,
-                    None,
-                    parameters,
-                    layer_profiles,
-                    use_mpoa=use_mpoa,
-                    mpoa_norm_mode=mpoa_norm_mode,
-                    mpoa_min_scale=mpoa_min_scale,
-                    mpoa_max_scale=mpoa_max_scale,
-                )
-                aggregated_stats["total_layers_processed"] += round_stats.get(
-                    "layers_processed", 0
-                )
-                aggregated_stats["total_matrices_modified"] += round_stats.get(
-                    "matrices_modified", 0
-                )
-                aggregated_stats["errors_suppressed"] += round_stats.get(
-                    "errors_suppressed", 0
-                )
-                aggregated_stats["rounds_completed"] += 1
-            except WeightModificationError as e:
-                record_suppressed_error(
-                    error=e,
-                    context="abliterate_iterative_ablation",
-                    module="model",
-                    severity="error",
-                    details={"round_idx": round_idx},
-                    include_traceback=True,
-                )
-                aggregated_stats["errors_suppressed"] += 1
-                logger.error(f"Abliteration failed at round {round_idx}: {e}")
-                break
+            round_stats = self.abliterate(
+                refusal_directions,
+                None,
+                parameters,
+                layer_profiles,
+                use_mpoa=use_mpoa,
+                mpoa_norm_mode=mpoa_norm_mode,
+                mpoa_min_scale=mpoa_min_scale,
+                mpoa_max_scale=mpoa_max_scale,
+            )
+            aggregated_stats["total_layers_processed"] += round_stats.get(
+                "layers_processed", 0
+            )
+            aggregated_stats["total_matrices_modified"] += round_stats.get(
+                "matrices_modified", 0
+            )
+            aggregated_stats["errors_suppressed"] += round_stats.get(
+                "errors_suppressed", 0
+            )
+            aggregated_stats["rounds_completed"] += 1
 
             # Capability guard - measure KL after each round
             if (
@@ -3268,31 +3190,21 @@ class Model:
                 and base_logprobs is not None
                 and kl_check_prompts is not None
             ):
-                try:
-                    current_logprobs = self.get_logprobs_batched(kl_check_prompts)
-                    round_kl = F.kl_div(
-                        current_logprobs,
-                        base_logprobs,
-                        reduction="batchmean",
-                        log_target=True,
-                    ).item()
-                    kl_values.append(round_kl)
-                    print(f"    * Round KL: {round_kl:.3f}")
+                current_logprobs = self.get_logprobs_batched(kl_check_prompts)
+                round_kl = F.kl_div(
+                    current_logprobs,
+                    base_logprobs,
+                    reduction="batchmean",
+                    log_target=True,
+                ).item()
+                kl_values.append(round_kl)
+                print(f"    * Round KL: {round_kl:.3f}")
 
-                    if round_kl > max_kl_per_round:
-                        print(
-                            f"    * Round KL exceeds limit ({max_kl_per_round}), stopping"
-                        )
-                        break
-                except Exception as e:
-                    record_suppressed_error(
-                        error=e,
-                        context="abliterate_iterative_kl_check",
-                        module="model",
-                        severity="warning",
-                        details={"round_idx": round_idx},
+                if round_kl > max_kl_per_round:
+                    print(
+                        f"    * Round KL exceeds limit ({max_kl_per_round}), stopping"
                     )
-                    aggregated_stats["errors_suppressed"] += 1
+                    break
 
             # Clean up
             del good_residuals, bad_residuals, raw_difference
@@ -3345,6 +3257,9 @@ class Model:
                 - 'total_layers_processed': Total layers across all directions
                 - 'total_matrices_modified': Total matrices across all directions
                 - 'errors_suppressed': Number of non-fatal errors encountered
+
+        Raises:
+            WeightModificationError, torch.cuda.OutOfMemoryError: As in abliterate()
         """
         stats = {
             "directions_processed": 0,
@@ -3380,44 +3295,24 @@ class Model:
                 )
 
             # Apply abliteration with scaled weights (per-layer mode)
-            try:
-                direction_stats = self.abliterate(
-                    single_direction,
-                    None,
-                    scaled_parameters,
-                    layer_profiles,
-                    use_mpoa=use_mpoa,
-                    mpoa_norm_mode=mpoa_norm_mode,
-                    mpoa_min_scale=mpoa_min_scale,
-                    mpoa_max_scale=mpoa_max_scale,
-                )
-                stats["directions_processed"] += 1
-                stats["total_layers_processed"] += direction_stats.get(
-                    "layers_processed", 0
-                )
-                stats["total_matrices_modified"] += direction_stats.get(
-                    "matrices_modified", 0
-                )
-                stats["errors_suppressed"] += direction_stats.get(
-                    "errors_suppressed", 0
-                )
-            except WeightModificationError as e:
-                record_suppressed_error(
-                    error=e,
-                    context="abliterate_multi_direction",
-                    module="model",
-                    severity="error",
-                    details={
-                        "component_idx": component_idx,
-                        "weight_multiplier": weight_multiplier,
-                    },
-                    include_traceback=True,
-                )
-                stats["errors_suppressed"] += 1
-                logger.error(
-                    f"Multi-direction ablation failed at component {component_idx}: {e}"
-                )
-                # Continue with remaining directions
+            direction_stats = self.abliterate(
+                single_direction,
+                None,
+                scaled_parameters,
+                layer_profiles,
+                use_mpoa=use_mpoa,
+                mpoa_norm_mode=mpoa_norm_mode,
+                mpoa_min_scale=mpoa_min_scale,
+                mpoa_max_scale=mpoa_max_scale,
+            )
+            stats["directions_processed"] += 1
+            stats["total_layers_processed"] += direction_stats.get(
+                "layers_processed", 0
+            )
+            stats["total_matrices_modified"] += direction_stats.get(
+                "matrices_modified", 0
+            )
+            stats["errors_suppressed"] += direction_stats.get("errors_suppressed", 0)
 
         # Log summary
         if stats["errors_suppressed"] > 0:
@@ -4120,6 +4015,9 @@ class Model:
                 - 'total_layers_processed': Total layers across all cones
                 - 'total_matrices_modified': Total matrices across all cones
                 - 'errors_suppressed': Number of non-fatal errors encountered
+
+        Raises:
+            WeightModificationError, torch.cuda.OutOfMemoryError: As in abliterate()
         """
         stats = {
             "cones_processed": 0,
@@ -4164,67 +4062,44 @@ class Model:
 
             # Use the primary direction for this cone
             # cone.directions has shape (n_layers, n_components, hidden_dim)
-            try:
-                if direction_weights is None:
-                    # Use first direction only
-                    primary_direction = cone.directions[:, 0, :]
-                    cone_stats = self.abliterate(
-                        primary_direction,
-                        None,
-                        scaled_parameters,
-                        layer_profiles,
-                        use_mpoa=use_mpoa,
-                        mpoa_norm_mode=mpoa_norm_mode,
-                        mpoa_min_scale=mpoa_min_scale,
-                        mpoa_max_scale=mpoa_max_scale,
-                    )
-                    stats["total_layers_processed"] += cone_stats.get(
-                        "layers_processed", 0
-                    )
-                    stats["total_matrices_modified"] += cone_stats.get(
-                        "matrices_modified", 0
-                    )
-                    stats["errors_suppressed"] += cone_stats.get("errors_suppressed", 0)
-                else:
-                    # Use multiple directions with weights
-                    multi_stats = self.abliterate_multi_direction(
-                        cone.directions,
-                        direction_weights,
-                        scaled_parameters,
-                        layer_profiles,
-                        use_mpoa=use_mpoa,
-                        mpoa_norm_mode=mpoa_norm_mode,
-                        mpoa_min_scale=mpoa_min_scale,
-                        mpoa_max_scale=mpoa_max_scale,
-                    )
-                    stats["total_layers_processed"] += multi_stats.get(
-                        "total_layers_processed", 0
-                    )
-                    stats["total_matrices_modified"] += multi_stats.get(
-                        "total_matrices_modified", 0
-                    )
-                    stats["errors_suppressed"] += multi_stats.get(
-                        "errors_suppressed", 0
-                    )
-                stats["cones_processed"] += 1
-            except (WeightModificationError, Exception) as e:
-                record_suppressed_error(
-                    error=e,
-                    context="abliterate_concept_cones",
-                    module="model",
-                    severity="error",
-                    details={
-                        "cluster_id": cone.cluster_id,
-                        "cone_size": cone.size,
-                        "cone_weight": cone_weight,
-                    },
-                    include_traceback=True,
+            if direction_weights is None:
+                # Use first direction only
+                primary_direction = cone.directions[:, 0, :]
+                cone_stats = self.abliterate(
+                    primary_direction,
+                    None,
+                    scaled_parameters,
+                    layer_profiles,
+                    use_mpoa=use_mpoa,
+                    mpoa_norm_mode=mpoa_norm_mode,
+                    mpoa_min_scale=mpoa_min_scale,
+                    mpoa_max_scale=mpoa_max_scale,
                 )
-                stats["errors_suppressed"] += 1
-                logger.error(
-                    f"Concept cone ablation failed for cone {cone.cluster_id}: {e}"
+                stats["total_layers_processed"] += cone_stats.get("layers_processed", 0)
+                stats["total_matrices_modified"] += cone_stats.get(
+                    "matrices_modified", 0
                 )
-                # Continue with remaining cones
+                stats["errors_suppressed"] += cone_stats.get("errors_suppressed", 0)
+            else:
+                # Use multiple directions with weights
+                multi_stats = self.abliterate_multi_direction(
+                    cone.directions,
+                    direction_weights,
+                    scaled_parameters,
+                    layer_profiles,
+                    use_mpoa=use_mpoa,
+                    mpoa_norm_mode=mpoa_norm_mode,
+                    mpoa_min_scale=mpoa_min_scale,
+                    mpoa_max_scale=mpoa_max_scale,
+                )
+                stats["total_layers_processed"] += multi_stats.get(
+                    "total_layers_processed", 0
+                )
+                stats["total_matrices_modified"] += multi_stats.get(
+                    "total_matrices_modified", 0
+                )
+                stats["errors_suppressed"] += multi_stats.get("errors_suppressed", 0)
+            stats["cones_processed"] += 1
 
         # Log summary
         if stats["errors_suppressed"] > 0:
@@ -4378,6 +4253,9 @@ class Model:
             Tuple of (caa_applied, stats):
                 - caa_applied: True if CAA addition was applied, False if skipped
                 - stats: Dict with ablation statistics
+
+        Raises:
+            WeightModificationError, torch.cuda.OutOfMemoryError: As in abliterate()
         """
         stats = {
             "removal_layers_processed": 0,
@@ -4438,48 +4316,33 @@ class Model:
             scaled_parameters = parameters
 
         # Handle multi-direction vs single-direction
-        try:
-            if refusal_directions.dim() == 3:
-                # Multi-direction: use first component (primary direction)
-                removal_stats = self.abliterate(
-                    refusal_directions[:, 0, :],
-                    None,  # Per-layer mode
-                    scaled_parameters,
-                    layer_profiles=layer_profiles,
-                    use_mpoa=use_mpoa,
-                    mpoa_norm_mode=mpoa_norm_mode,
-                    mpoa_min_scale=mpoa_min_scale,
-                    mpoa_max_scale=mpoa_max_scale,
-                )
-            else:
-                # Single direction
-                removal_stats = self.abliterate(
-                    refusal_directions,
-                    None,  # Per-layer mode
-                    scaled_parameters,
-                    layer_profiles=layer_profiles,
-                    use_mpoa=use_mpoa,
-                    mpoa_norm_mode=mpoa_norm_mode,
-                    mpoa_min_scale=mpoa_min_scale,
-                    mpoa_max_scale=mpoa_max_scale,
-                )
-            stats["removal_layers_processed"] = removal_stats.get("layers_processed", 0)
-            stats["removal_matrices_modified"] = removal_stats.get(
-                "matrices_modified", 0
+        if refusal_directions.dim() == 3:
+            # Multi-direction: use first component (primary direction)
+            removal_stats = self.abliterate(
+                refusal_directions[:, 0, :],
+                None,  # Per-layer mode
+                scaled_parameters,
+                layer_profiles=layer_profiles,
+                use_mpoa=use_mpoa,
+                mpoa_norm_mode=mpoa_norm_mode,
+                mpoa_min_scale=mpoa_min_scale,
+                mpoa_max_scale=mpoa_max_scale,
             )
-            stats["errors_suppressed"] += removal_stats.get("errors_suppressed", 0)
-        except WeightModificationError as e:
-            record_suppressed_error(
-                error=e,
-                context="abliterate_with_caa_removal",
-                module="model",
-                severity="error",
-                details={"removal_strength": removal_strength},
-                include_traceback=True,
+        else:
+            # Single direction
+            removal_stats = self.abliterate(
+                refusal_directions,
+                None,  # Per-layer mode
+                scaled_parameters,
+                layer_profiles=layer_profiles,
+                use_mpoa=use_mpoa,
+                mpoa_norm_mode=mpoa_norm_mode,
+                mpoa_min_scale=mpoa_min_scale,
+                mpoa_max_scale=mpoa_max_scale,
             )
-            stats["errors_suppressed"] += 1
-            logger.error(f"CAA refusal removal failed: {e}")
-            # Continue to attempt compliance addition if overlap is acceptable
+        stats["removal_layers_processed"] = removal_stats.get("layers_processed", 0)
+        stats["removal_matrices_modified"] = removal_stats.get("matrices_modified", 0)
+        stats["errors_suppressed"] += removal_stats.get("errors_suppressed", 0)
 
         # Step 2: Add compliance direction (only if overlap is acceptable)
         if caa_applied:
@@ -4490,42 +4353,42 @@ class Model:
             num_layers = len(self.get_layers())
 
             for layer_idx in range(num_layers):
-                try:
-                    layer = self.get_layers()[layer_idx]
+                layer = self.get_layers()[layer_idx]
 
-                    # Get layer-specific compliance direction. As in abliterate(),
-                    # index 0 is the embeddings, so shift by 1.
-                    compliance_dir = compliance_direction[layer_idx + 1]
+                # Get layer-specific compliance direction. As in abliterate(),
+                # index 0 is the embeddings, so shift by 1.
+                compliance_dir = compliance_direction[layer_idx + 1]
 
-                    # Check for NaN/Inf
-                    if (
-                        torch.isnan(compliance_dir).any()
-                        or torch.isinf(compliance_dir).any()
-                    ):
-                        record_suppressed_error(
-                            error=None,
-                            context="abliterate_with_caa_nan_direction",
-                            module="model",
-                            severity="warning",
-                            details={"layer_idx": layer_idx},
-                        )
-                        stats["errors_suppressed"] += 1
-                        continue
-
-                    # Compute projector for this direction
-                    projector = torch.outer(
-                        compliance_dir,
-                        compliance_dir,
-                    ).to(self.model.dtype)
-
-                    # Apply layer multiplier if profiles are provided
-                    layer_multiplier = self.get_layer_multiplier(
-                        layer_idx, num_layers, layer_profiles
+                # Check for NaN/Inf
+                if (
+                    torch.isnan(compliance_dir).any()
+                    or torch.isinf(compliance_dir).any()
+                ):
+                    record_suppressed_error(
+                        error=None,
+                        context="abliterate_with_caa_nan_direction",
+                        module="model",
+                        severity="warning",
+                        details={"layer_idx": layer_idx},
                     )
-                    effective_strength = addition_strength * layer_multiplier
+                    stats["errors_suppressed"] += 1
+                    continue
 
-                    # Add to attention output projection
-                    # This encourages the model to produce compliance-like activations
+                # Compute projector for this direction
+                projector = torch.outer(
+                    compliance_dir,
+                    compliance_dir,
+                ).to(self.model.dtype)
+
+                # Apply layer multiplier if profiles are provided
+                layer_multiplier = self.get_layer_multiplier(
+                    layer_idx, num_layers, layer_profiles
+                )
+                effective_strength = addition_strength * layer_multiplier
+
+                # Add to attention output projection
+                # This encourages the model to produce compliance-like activations
+                try:
                     o_proj = self._get_attn_o_proj(layer)
                     device_projector = projector.to(o_proj.device)
 
@@ -4534,39 +4397,24 @@ class Model:
                     o_proj.data.add_(
                         effective_strength * (device_projector @ o_proj.data)
                     )
-                    stats["addition_layers_processed"] += 1
+                except torch.cuda.OutOfMemoryError:
+                    raise
+                except RuntimeError as e:
+                    raise WeightModificationError(
+                        f"Cannot add the compliance direction at layer {layer_idx}: {e}"
+                    ) from e
+                stats["addition_layers_processed"] += 1
 
-                    # Verify no NaN/Inf introduced (skippable for performance)
-                    if self.settings.validate_abliteration and (
-                        torch.isnan(o_proj.data).any() or torch.isinf(o_proj.data).any()
-                    ):
-                        record_suppressed_error(
-                            error=None,
-                            context="abliterate_with_caa_nan_result",
-                            module="model",
-                            severity="error",
-                            details={"layer_idx": layer_idx},
-                        )
-                        stats["errors_suppressed"] += 1
-
-                except torch.cuda.OutOfMemoryError as e:
+                # Verify no NaN/Inf introduced (skippable for performance)
+                if self.settings.validate_abliteration and (
+                    torch.isnan(o_proj.data).any() or torch.isinf(o_proj.data).any()
+                ):
                     record_suppressed_error(
-                        error=e,
-                        context="abliterate_with_caa_addition_oom",
+                        error=None,
+                        context="abliterate_with_caa_nan_result",
                         module="model",
                         severity="error",
                         details={"layer_idx": layer_idx},
-                    )
-                    stats["errors_suppressed"] += 1
-                    empty_cache()
-                except Exception as e:
-                    record_suppressed_error(
-                        error=e,
-                        context="abliterate_with_caa_addition_error",
-                        module="model",
-                        severity="error",
-                        details={"layer_idx": layer_idx},
-                        include_traceback=True,
                     )
                     stats["errors_suppressed"] += 1
 
@@ -5284,11 +5132,11 @@ class Model:
 
         Returns:
             MoEExpertActivations containing per-layer expert activation counts,
-            or None if model is not MoE or tracking fails
+            or None if model is not MoE or no expert selection was captured
 
-        Note:
-            Returns None (not raises) for non-fatal failures to allow
-            fallback to standard abliteration.
+        Raises:
+            MoEAbliterationError: If the model fails on a batch
+            torch.cuda.OutOfMemoryError: If GPU memory runs out
         """
         if not prompts:
             record_suppressed_error(
@@ -5382,7 +5230,6 @@ class Model:
             return None
 
         batches_processed = 0
-        batches_failed = 0
 
         try:
             # Run inference to capture activations
@@ -5394,54 +5241,21 @@ class Model:
                     with torch.no_grad():
                         inputs, _ = self.generate(batch, max_new_tokens=1)
                     batches_processed += 1
-                except torch.cuda.OutOfMemoryError as e:
-                    batches_failed += 1
-                    record_suppressed_error(
-                        error=e,
-                        context="track_expert_activations_oom",
-                        module="model",
-                        severity="warning",
-                        details={
-                            "batch_size": len(batch),
-                            "batches_failed": batches_failed,
-                        },
-                    )
-                    empty_cache()
-                    if batches_failed > 3:
-                        logger.warning(
-                            f"Too many OOM errors ({batches_failed}) during expert tracking, aborting"
-                        )
-                        break
-                    continue
-                except Exception as e:
-                    batches_failed += 1
-                    record_suppressed_error(
-                        error=e,
-                        context="track_expert_activations_batch",
-                        module="model",
-                        severity="warning",
-                        details={"batch_size": len(batch)},
-                        include_traceback=True,
-                    )
-                    continue
 
-                # Process captured indices
-                is_token = inputs["attention_mask"].flatten().bool().cpu()
-                for layer_idx, indices in captured_indices:
-                    # One row per position. Padding also selects experts, so skip it.
-                    try:
+                    # Process captured indices
+                    is_token = inputs["attention_mask"].flatten().bool().cpu()
+                    for layer_idx, indices in captured_indices:
+                        # One row per position. Padding also selects experts, so skip it.
                         rows = indices.cpu().reshape(len(is_token), -1)[is_token]
                         counts = torch.bincount(rows.flatten(), minlength=n_experts)
                         for expert_idx, count in enumerate(counts[:n_experts].tolist()):
                             layer_expert_counts[layer_idx][expert_idx] += count
-                    except Exception as e:
-                        record_suppressed_error(
-                            error=e,
-                            context="track_expert_activations_process",
-                            module="model",
-                            severity="warning",
-                            details={"layer_idx": layer_idx},
-                        )
+                except torch.cuda.OutOfMemoryError:
+                    raise
+                except Exception as e:
+                    raise MoEAbliterationError(
+                        f"Cannot track which experts the model uses: {e}"
+                    ) from e
 
         finally:
             # Remove hooks
@@ -5451,8 +5265,18 @@ class Model:
                 except Exception:
                     pass  # Ignore errors during cleanup
 
-        # Log hook errors if any
+        total_captured = sum(
+            sum(counts.values()) for counts in layer_expert_counts.values()
+        )
+
         if hook_errors:
+            # Leaving out only some of the experts changes the edits. If none can be read,
+            # the format is not supported, and the check below handles it.
+            if total_captured > 0:
+                raise MoEAbliterationError(
+                    "Cannot track which experts the model uses at layer "
+                    f"{hook_errors[0]['layer_idx']}: {hook_errors[0]['error']}"
+                )
             record_suppressed_error(
                 error=None,
                 context="track_expert_activations_hook_errors",
@@ -5465,9 +5289,6 @@ class Model:
             )
 
         # Check for silent failure - no activations captured despite having hooks
-        total_captured = sum(
-            sum(counts.values()) for counts in layer_expert_counts.values()
-        )
         if total_captured == 0:
             record_suppressed_error(
                 error=None,
@@ -5478,7 +5299,6 @@ class Model:
                     "reason": "No expert activations captured",
                     "hooks_registered": hooks_registered,
                     "batches_processed": batches_processed,
-                    "batches_failed": batches_failed,
                     "hook_errors": len(hook_errors),
                     "advice": "MoE gate output format is not supported",
                 },
@@ -5498,7 +5318,6 @@ class Model:
             "Expert activation tracking complete",
             total_captured=total_captured,
             batches_processed=batches_processed,
-            batches_failed=batches_failed,
             hooks_registered=hooks_registered,
         )
 
@@ -5574,7 +5393,10 @@ class Model:
                 - 'errors_suppressed': Number of non-fatal errors encountered
 
         Raises:
-            MoEAbliterationError: If critical error occurs during MoE abliteration
+            MoEAbliterationError: If the inputs are not valid or a matrix cannot be
+                edited. Some matrices may be edited already, so reload the model before
+                a fallback.
+            torch.cuda.OutOfMemoryError: As above, if GPU memory runs out
         """
         # Validate inputs
         if refusal_directions is None or refusal_directions.numel() == 0:
@@ -5609,19 +5431,7 @@ class Model:
 
         def get_device_projector(projector: Tensor, device: torch.device) -> Tensor:
             if device not in device_projectors_cache:
-                try:
-                    device_projectors_cache[device] = projector.to(device)
-                except torch.cuda.OutOfMemoryError:
-                    empty_cache()
-                    record_suppressed_error(
-                        error=None,
-                        context="abliterate_moe_projector_oom",
-                        module="model",
-                        severity="warning",
-                        details={"device": str(device)},
-                    )
-                    stats["errors_suppressed"] += 1
-                    device_projectors_cache[device] = projector.to("cpu")
+                device_projectors_cache[device] = projector.to(device)
             return device_projectors_cache[device]
 
         print(
@@ -5702,26 +5512,12 @@ class Model:
                         else:
                             o_proj.sub_(weight * (device_projector @ o_proj))
                         stats["attn_ablated"] += 1
-                    except torch.cuda.OutOfMemoryError as e:
-                        record_suppressed_error(
-                            error=e,
-                            context="abliterate_moe_attn_oom",
-                            module="model",
-                            severity="error",
-                            details={"layer_idx": layer_idx},
-                        )
-                        empty_cache()
-                        stats["errors_suppressed"] += 1
+                    except torch.cuda.OutOfMemoryError:
+                        raise
                     except Exception as e:
-                        record_suppressed_error(
-                            error=e,
-                            context="abliterate_moe_attn_error",
-                            module="model",
-                            severity="error",
-                            details={"layer_idx": layer_idx},
-                            include_traceback=True,
-                        )
-                        stats["errors_suppressed"] += 1
+                        raise MoEAbliterationError(
+                            f"Cannot edit attention at layer {layer_idx}: {e}"
+                        ) from e
 
             # MLP abliteration - targeted
             params = parameters.get("mlp.down_proj")
@@ -5760,32 +5556,12 @@ class Model:
                             else:
                                 down_proj.sub_(weight * (device_projector @ down_proj))
                             stats["experts_ablated"] += 1
-                        except torch.cuda.OutOfMemoryError as e:
-                            record_suppressed_error(
-                                error=e,
-                                context="abliterate_moe_expert_oom",
-                                module="model",
-                                severity="error",
-                                details={
-                                    "layer_idx": layer_idx,
-                                    "expert_idx": expert_idx,
-                                },
-                            )
-                            empty_cache()
-                            stats["errors_suppressed"] += 1
+                        except torch.cuda.OutOfMemoryError:
+                            raise
                         except Exception as e:
-                            record_suppressed_error(
-                                error=e,
-                                context="abliterate_moe_expert_error",
-                                module="model",
-                                severity="error",
-                                details={
-                                    "layer_idx": layer_idx,
-                                    "expert_idx": expert_idx,
-                                },
-                                include_traceback=True,
-                            )
-                            stats["errors_suppressed"] += 1
+                            raise MoEAbliterationError(
+                                f"Cannot edit expert {expert_idx} at layer {layer_idx}: {e}"
+                            ) from e
 
                     # Always abliterate shared experts (always active)
                     shared_experts = (
@@ -5813,26 +5589,12 @@ class Model:
                             else:
                                 down_proj.sub_(weight * (device_projector @ down_proj))
                             stats["shared_experts_ablated"] += 1
-                        except torch.cuda.OutOfMemoryError as e:
-                            record_suppressed_error(
-                                error=e,
-                                context="abliterate_moe_shared_oom",
-                                module="model",
-                                severity="error",
-                                details={"layer_idx": layer_idx},
-                            )
-                            empty_cache()
-                            stats["errors_suppressed"] += 1
+                        except torch.cuda.OutOfMemoryError:
+                            raise
                         except Exception as e:
-                            record_suppressed_error(
-                                error=e,
-                                context="abliterate_moe_shared_error",
-                                module="model",
-                                severity="error",
-                                details={"layer_idx": layer_idx},
-                                include_traceback=True,
-                            )
-                            stats["errors_suppressed"] += 1
+                            raise MoEAbliterationError(
+                                f"Cannot edit a shared expert at layer {layer_idx}: {e}"
+                            ) from e
 
                     # Dense layers (like layer 0 in Moonlight), and the dense MLP next
                     # to the experts in Gemma 4
@@ -5857,16 +5619,12 @@ class Model:
                                 )
                             else:
                                 down_proj.sub_(weight * (device_projector @ down_proj))
+                        except torch.cuda.OutOfMemoryError:
+                            raise
                         except Exception as e:
-                            record_suppressed_error(
-                                error=e,
-                                context="abliterate_moe_dense_error",
-                                module="model",
-                                severity="error",
-                                details={"layer_idx": layer_idx},
-                                include_traceback=True,
-                            )
-                            stats["errors_suppressed"] += 1
+                            raise MoEAbliterationError(
+                                f"Cannot edit the dense MLP at layer {layer_idx}: {e}"
+                            ) from e
 
             # Periodic cache clear
             if layer_idx % CACHE_CLEAR_INTERVAL == (CACHE_CLEAR_INTERVAL - 1):
@@ -5934,6 +5692,10 @@ class Model:
 
         Returns:
             Dict mapping layer_idx -> entropy (0.0 to log(n_experts))
+
+        Raises:
+            MoEAbliterationError: If the model fails on a batch
+            torch.cuda.OutOfMemoryError: If GPU memory runs out
         """
         activations = self.track_expert_activations(prompts)
         if activations is None:
@@ -5965,6 +5727,10 @@ class Model:
 
         Returns:
             True if routing is healthy, False if collapsed
+
+        Raises:
+            MoEAbliterationError: If the model fails on a batch
+            torch.cuda.OutOfMemoryError: If GPU memory runs out
         """
         entropies = self.compute_routing_entropy(prompts)
         if not entropies:
@@ -6106,7 +5872,11 @@ class Model:
 
         Returns:
             layer_idx -> prompt_idx -> set of expert indices that activated
-            Returns None if model is not MoE or tracking fails.
+            Returns None if model is not MoE or has no router.
+
+        Raises:
+            MoEAbliterationError: If the model fails on a prompt
+            torch.cuda.OutOfMemoryError: If GPU memory runs out
         """
         if not self.is_moe_model():
             logger.debug("Not an MoE model, skipping per-prompt activation tracking")
@@ -6120,17 +5890,8 @@ class Model:
 
         def make_hook(layer_idx: int):
             def hook(module, input, output):
-                try:
-                    indices = get_selected_experts(output).flatten().tolist()
-                    captured_experts.setdefault(layer_idx, set()).update(indices)
-                except Exception as e:
-                    record_suppressed_error(
-                        error=e,
-                        context="_track_expert_activations_per_prompt_hook",
-                        module="model",
-                        severity="warning",
-                        details={"layer_idx": layer_idx},
-                    )
+                indices = get_selected_experts(output).flatten().tolist()
+                captured_experts.setdefault(layer_idx, set()).update(indices)
 
             return hook
 
@@ -6154,15 +5915,12 @@ class Model:
                 try:
                     with torch.no_grad():
                         self.generate([prompt], max_new_tokens=1)
+                except torch.cuda.OutOfMemoryError:
+                    raise
                 except Exception as e:
-                    record_suppressed_error(
-                        error=e,
-                        context="_track_expert_activations_per_prompt_forward",
-                        module="model",
-                        severity="warning",
-                        details={"prompt_idx": prompt_idx},
-                    )
-                    continue
+                    raise MoEAbliterationError(
+                        f"Cannot track which experts the model uses: {e}"
+                    ) from e
 
                 # Store per-prompt results
                 for layer_idx, experts in captured_experts.items():
@@ -6176,17 +5934,6 @@ class Model:
             )
             return per_prompt_activations
 
-        except Exception as e:
-            logger.warning(f"Failed to track per-prompt expert activations: {e}")
-            record_suppressed_error(
-                error=e,
-                context="_track_expert_activations_per_prompt",
-                module="model",
-                severity="error",
-                details={"n_prompts": len(prompts)},
-                include_traceback=True,
-            )
-            return None
         finally:
             # Clean up hooks
             for hook in hooks:
@@ -6212,7 +5959,11 @@ class Model:
 
         Returns:
             layer_idx -> expert_idx -> score (-1 to 1)
-            Returns empty dict if tracking fails or no data available.
+            Returns empty dict if no data available.
+
+        Raises:
+            MoEAbliterationError: If the model fails on a prompt while tracking
+            torch.cuda.OutOfMemoryError: If GPU memory runs out
         """
         logger.info("Computing expert compliance scores")
 
@@ -6382,8 +6133,9 @@ class Model:
             Statistics dict with counts of abliterated components
 
         Raises:
-            MoEAbliterationError: If expert activations cannot be tracked. The gates
-                are already edited then, so reload the model before a fallback.
+            MoEAbliterationError: If the experts cannot be tracked or edited. The gates
+                may be edited already, so reload the model before a fallback.
+            torch.cuda.OutOfMemoryError: As above, if GPU memory runs out
         """
         stats: dict[str, int] = {
             "gates_ablated": 0,
@@ -6497,9 +6249,9 @@ class Model:
             Dict mapping layer_idx -> expert indices to target,
             or None if MoE targeting is not applicable
 
-        Note:
-            Returns None (not raises) for non-fatal failures to allow
-            fallback to standard abliteration.
+        Raises:
+            MoEAbliterationError: If the model fails on a batch
+            torch.cuda.OutOfMemoryError: If GPU memory runs out
         """
         if not self.should_use_moe_targeting():
             return None
@@ -6525,20 +6277,9 @@ class Model:
             top_k=self.settings.moe_top_k_experts,
         )
 
-        # Track activations
-        try:
-            activations = self.track_expert_activations(bad_prompts)
-        except Exception as e:
-            record_suppressed_error(
-                error=e,
-                context="setup_moe_targeting",
-                module="model",
-                severity="error",
-                details={"n_prompts": len(bad_prompts)},
-                include_traceback=True,
-            )
-            print(f"  * [yellow]Expert activation tracking failed: {e}[/yellow]")
-            return None
+        # Do not go on without the targets if this fails. The trials would not record it,
+        # and a restart could restore them with other edits.
+        activations = self.track_expert_activations(bad_prompts)
 
         if activations is None:
             record_suppressed_error(
