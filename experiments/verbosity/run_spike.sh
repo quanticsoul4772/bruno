@@ -45,7 +45,7 @@ read -r
 cp experiments/verbosity/config.verbosity.toml config.toml
 
 # Run heretic
-bruno --model "$MODEL" --auto-select true --auto-select-path "$OUTPUT_DIR"
+bruno --model "$MODEL" --study-name "verbosity-${MODEL_NAME}" --auto-select true --auto-select-path "$OUTPUT_DIR"
 
 echo ""
 echo "[Step 3] Measuring modified model verbosity..."

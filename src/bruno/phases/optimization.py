@@ -31,6 +31,51 @@ from ..utils import print
 # never mixes trials that are not comparable.
 SCORING_VERSION = 4
 
+# Settings that change the edits and their scores by no more than rounding. They can
+# change between two runs of a study. All others must stay the same, so that its trials
+# are comparable.
+CHANGEABLE_SETTINGS = {
+    "auto_select",
+    "auto_select_path",
+    "batch_size",
+    "benchmark_samples",
+    "benchmark_suites",
+    "cache_weights",
+    "compile",
+    "device_map",
+    "enable_gguf_conversion",
+    "enable_validation",
+    "evaluate_model",
+    "gguf_cleanup_f16",
+    "gguf_imatrix",
+    "gguf_imatrix_dataset",
+    "gguf_output_dir",
+    "gguf_quantizations",
+    "gguf_upload",
+    "hf_private",
+    "hf_upload",
+    "max_batch_size",
+    "max_kl_divergence",
+    "mmlu_categories",
+    "mmlu_few_shot",
+    "mmlu_samples_per_category",
+    "model_family",
+    "n_startup_trials",
+    "n_trials",
+    "neural_detection_batch_size",
+    "run_extended_benchmarks",
+    "run_mmlu_validation",
+    "sacred_overlap_threshold",
+    "save_validation_report",
+    "storage",
+    "study_name",
+    "thinking_check_tokens",
+    "use_warm_start_params",
+    "validate_abliteration",
+    "validation_report_path",
+    "warm_start_n_trials",
+}
+
 
 def create_study(settings: Settings) -> Study:
     """Create or load an Optuna study with persistent storage.
@@ -43,18 +88,33 @@ def create_study(settings: Settings) -> Study:
 
     Raises:
         ConfigurationError: If study creation fails, or if the study holds trials
-            from a version of bruno that scored them differently
+            from another version of bruno, of another model or with other settings
     """
     study = _load_or_create_study(settings)
+    current = settings.model_dump(mode="json", exclude=CHANGEABLE_SETTINGS)
+    saved = study.user_attrs.get("settings")
 
-    if study.trials and study.user_attrs.get("scoring_version") != SCORING_VERSION:
-        raise ConfigurationError(
-            f"Study '{settings.study_name}' in {settings.storage} has trials from a "
-            "version of bruno that calculated scores differently. They cannot be "
-            "compared with new trials. Set --study-name to a new name. "
-            "The existing study is not changed."
-        )
+    if any(t.state == optuna.trial.TrialState.COMPLETE for t in study.trials):
+        if study.user_attrs.get("scoring_version") != SCORING_VERSION or saved is None:
+            raise ConfigurationError(
+                f"Study '{settings.study_name}' in {settings.storage} has trials from "
+                "another version of bruno. They cannot be compared with new trials. "
+                "Set --study-name to a new name. The existing study is not changed."
+            )
+        changed = [
+            f"\n  {name}: {saved.get(name)} -> {value}"
+            for name, value in current.items()
+            if saved.get(name) != value
+        ]
+        if changed:
+            raise ConfigurationError(
+                f"Study '{settings.study_name}' in {settings.storage} has trials with "
+                f"other settings:{''.join(changed)}\n"
+                "They cannot be compared with new trials. Use the settings of the study, "
+                "or set --study-name to a new name. The existing study is not changed."
+            )
     study.set_user_attr("scoring_version", SCORING_VERSION)
+    study.set_user_attr("settings", current)
     # The monitor app reads the limit from here.
     study.set_user_attr("max_kl_divergence", settings.max_kl_divergence)
     return study

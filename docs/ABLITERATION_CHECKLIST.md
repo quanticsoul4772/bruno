@@ -56,7 +56,7 @@ uv run bruno-vast exec "tmux new-session -d -s bruno 'export HF_HOME=/workspace/
 uv run bruno-vast watch
 ```
 
-To resume, run the same command again.
+To resume, run the same command again. For another model or other settings, use a new `--study-name`. bruno stops if the settings don't match the finished trials of the study.
 
 ## 5. Download and try it
 
@@ -77,7 +77,7 @@ When editing or scoring a trial runs out of GPU memory, bruno skips the trial, h
 |---------|-----|
 | Out of memory while loading or caching weights | `--cache-weights false` |
 | Out of memory while finding the batch size | `--batch-size 4` |
-| Out of memory during trials | `--batch-size 1`, `--refusal-check-tokens 20` |
+| Out of memory during trials | `--batch-size 1`, or `--refusal-check-tokens 20` with a new `--study-name` |
 | `Killed` with no other message | System RAM is full, not GPU memory |
 | `No space left on device` | The disk is full, not memory |
 

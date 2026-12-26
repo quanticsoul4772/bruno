@@ -8,6 +8,9 @@
 # Number of optimization trials
 n_trials = 100
 
+# Own study, so that its trials don't mix with other experiments
+study_name = "code_refusal"
+
 # Batch size (0 = auto-detect based on GPU memory)
 batch_size = 0
 max_batch_size = 32
