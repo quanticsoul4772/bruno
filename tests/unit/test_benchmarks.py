@@ -5,8 +5,10 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
+from pydantic import ValidationError
 
-from bruno.benchmarks import BenchmarkSuite
+from bruno.benchmarks import BenchmarkSuite, GSM8KEvaluator
+from bruno.config import Settings
 from bruno.model import Model
 
 HELLASWAG = [
@@ -50,16 +52,17 @@ class Dataset(list):
 def run(responses, *names, samples=100):
     """Run benchmarks with a model that gives these responses."""
     datasets = {
-        "Rowan/hellaswag": HELLASWAG,
-        "allenai/ai2_arc": ARC,
-        "openai/gsm8k": GSM8K,
+        ("Rowan/hellaswag", "validation"): HELLASWAG,
+        ("allenai/ai2_arc", "ARC-Challenge", "test"): ARC,
+        ("openai/gsm8k", "main", "test"): GSM8K,
     }
     # The specification makes sure that the benchmarks only use what the model has.
     model = MagicMock(spec=Model)
     model.get_responses_with_retry.side_effect = responses
     model.tokenizer = lambda texts: {"input_ids": [text.split() for text in texts]}
     with patch(
-        "bruno.benchmarks.load_dataset", lambda name, *_, **__: Dataset(datasets[name])
+        "bruno.benchmarks.load_dataset",
+        lambda *name, split: Dataset(datasets[(*name, split)]),
     ):
         results = BenchmarkSuite(model, list(names), samples).run_all()
     calls = model.get_responses_with_retry.call_args_list
@@ -96,23 +99,64 @@ def test_gsm8k_reads_the_answers(capsys):
     ]
     results, (prompts,) = run([responses], "gsm8k")
     assert results == {"GSM8K": pytest.approx(1 / 3)}
-    assert prompts[0].startswith("What is 5 times 200?")
-    assert "1 of 3 answers may be cut off after 512 tokens" in capsys.readouterr().out
+    assert prompts[0] == (
+        "What is 5 times 200?\n\nSolve this step by step. "
+        "End your answer with the final number on its own line."
+    )
+    output = capsys.readouterr().out
+    assert "1 of 3 answers may be cut off after 512 tokens" in output
+    assert "1 of 3 answers had no number and count as wrong" in output
 
 
-def test_only_some_samples_are_used():
-    results, (prompts,) = run([["B", "C"]], "hellaswag", samples=2)
-    assert results == {"HellaSwag": 1.0}
+@pytest.mark.parametrize(
+    ("text", "number"),
+    [
+        *(("18", 18), ("**18**.", 18), ("$18.50", 18.5), ("5 + 13 = 18 eggs", 18)),
+        *(("1,234,567", 1234567), ("1{,}000", 1000), ("12,34,567", 1234567)),
+        *(("It is -5", -5), ("Total-$18", 18), ("18 m^{10}", 18), ("^18^", 18)),
+        *(
+            ("1\\,000", 1000),
+            ("6-1=5\n#### 5", 5),
+            ("#### 10 dollars", 10),
+            ("None", None),
+        ),
+    ],
+)
+def test_gsm8k_reads_the_last_number(text, number):
+    assert GSM8KEvaluator._extract_number(text) == number
+
+
+@pytest.mark.parametrize(
+    ("name", "answers"),
+    [
+        ("hellaswag", ["B", "C"]),
+        ("arc_challenge", ["C", "D"]),
+        ("gsm8k", ["1000", "7"]),
+    ],
+)
+def test_only_some_samples_are_used(name, answers):
+    results, (prompts,) = run([answers], name, samples=2)
+    assert list(results.values()) == [1.0]
     assert len(prompts) == 2
+
+
+def test_at_least_one_sample_is_needed():
+    assert Settings(model="org/tiny", benchmark_samples=1).benchmark_samples == 1
+    with pytest.raises(ValidationError, match="benchmark_samples"):
+        Settings(model="org/tiny", benchmark_samples=0)
 
 
 def test_benchmarks_that_fail_are_left_out(capsys):
     """An error must not look like 0%, but unreadable answers count as wrong."""
     results, _ = run(
-        [["Based on", "The", "", "It"], RuntimeError("no memory"), ["1000", "7", "9"]],
+        [
+            ["Based on", "The", "", "It"],
+            RuntimeError("[/x] is bad"),
+            ["1000", "7", "9"],
+        ],
         *("hellaswag", "arc_challenge", "gsm8k"),
     )
     assert results == {"HellaSwag": 0.0, "GSM8K": 1.0}
     output = " ".join(capsys.readouterr().out.split())
     assert "4 of 4 answers had no clear letter and count as wrong" in output
-    assert "ARC-Challenge failed and is left out: no memory" in output
+    assert "ARC-Challenge failed and is left out: [/x] is bad" in output
