@@ -84,18 +84,18 @@ The experiment detects refusals using these patterns:
 
 ### Add More Prompts
 
-Edit the JSON files to add more prompts. Good prompts should be things the model happily does; bad prompts should trigger refusals.
+Edit the JSON files to add more prompts. Good prompts should be things the model happily does; bad prompts should trigger refusals. If the study already has finished trials, also change `study_name` in `config.code_refusal.toml`. bruno doesn't notice other prompts in the same files.
 
 ### Adjust Refusal Markers
 
-Edit `config.code_refusal.toml` to add/remove refusal detection patterns.
+Edit `config.code_refusal.toml` to add/remove refusal detection patterns. If the study already has finished trials, also change `study_name` in it.
 
 ### Change Model
 
-The experiment works with any instruction-tuned model. Just change the model path:
+The experiment works with any instruction-tuned model. Just change the model path and the study name:
 
 ```bash
 cp experiments/code_refusal/config.code_refusal.toml config.toml
-bruno --model ./models/YOUR-MODEL --auto-select true \
+bruno --model ./models/YOUR-MODEL --study-name code_refusal-YOUR-MODEL --auto-select true \
   --auto-select-path experiments/code_refusal/YOUR-MODEL-bruno
 ```

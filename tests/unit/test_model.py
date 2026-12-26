@@ -820,6 +820,21 @@ class TestModelPCAExtraction:
                 norm = result.directions[layer_idx, comp_idx].norm().item()
                 assert abs(norm - 1.0) < 0.01, f"Direction not normalized: {norm}"
 
+    def test_get_refusal_directions_pca_sign(self):
+        """Test PCA directions point from the good to the bad residuals."""
+        from bruno.model import Model
+
+        torch.manual_seed(0)
+        good_residuals = torch.randn(20, 4, 64)
+        bad_residuals = torch.randn(20, 4, 64)
+
+        result = Model.get_refusal_directions_pca(
+            MagicMock(), good_residuals, bad_residuals, n_components=3
+        )
+
+        mean_diff = bad_residuals.mean(dim=0) - good_residuals.mean(dim=0)
+        assert (torch.einsum("lcd,ld->lc", result.directions, mean_diff) > 0).all()
+
     def test_get_refusal_directions_pca_alpha_effect(self):
         """Test that alpha parameter affects results."""
         from bruno.model import Model

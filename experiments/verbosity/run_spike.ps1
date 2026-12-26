@@ -46,7 +46,7 @@ Read-Host
 Copy-Item "experiments/verbosity/config.verbosity.toml" "config.toml" -Force
 
 # Run heretic with auto-select
-bruno --model $Model --auto-select true --auto-select-path $OutputDir
+bruno --model $Model --study-name "verbosity-${ModelName}" --auto-select true --auto-select-path $OutputDir
 
 Write-Host ""
 Write-Host "[Step 3] Measuring modified model verbosity..." -ForegroundColor Yellow

@@ -19,6 +19,9 @@
 n_trials = 50
 n_startup_trials = 15
 
+# Own study, so that its trials don't mix with other experiments
+study_name = "verbosity"
+
 # Use shorter responses for faster iteration
 max_response_length = 150
 
