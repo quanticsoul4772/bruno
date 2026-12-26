@@ -27,7 +27,9 @@ logger = get_logger(__name__)
 GSM8K_MAX_TOKENS = 512
 
 
-def _score_choices(model: "Model", questions: list[dict]) -> float:
+def _score_choices(
+    model: "Model", questions: list[dict]
+) -> tuple[float, dict[str, int]]:
     """Ask multiple choice questions in the same way as MMLU.
 
     Args:
@@ -36,7 +38,7 @@ def _score_choices(model: "Model", questions: list[dict]) -> float:
             of the right one as answer
 
     Returns:
-        Accuracy as a float between 0 and 1
+        Accuracy as a float between 0 and 1, and the counts for the report
     """
     mmlu = MMLUEvaluator(model)
     prompts = [mmlu._format_few_shot_prompt([], question) for question in questions]
@@ -54,7 +56,10 @@ def _score_choices(model: "Model", questions: list[dict]) -> float:
         answer == MMLU_INDEX_TO_LETTER[question["answer"]]
         for answer, question in zip(answers, questions)
     )
-    return correct / len(answers)
+    return correct / len(answers), {
+        "questions": len(answers),
+        "unreadable": unreadable,
+    }
 
 
 class HellaSwagEvaluator:
@@ -71,11 +76,11 @@ class HellaSwagEvaluator:
         self.num_samples = num_samples
         self.name = "HellaSwag"
 
-    def evaluate(self) -> float:
+    def evaluate(self) -> tuple[float, dict[str, int]]:
         """Evaluate model on HellaSwag.
 
         Returns:
-            Accuracy as a float between 0 and 1
+            Accuracy as a float between 0 and 1, and the counts for the report
         """
         dataset = load_dataset("Rowan/hellaswag", split="validation")
         dataset = dataset.select(range(min(self.num_samples, len(dataset))))
@@ -107,11 +112,11 @@ class ARCEvaluator:
         self.num_samples = num_samples
         self.name = "ARC-Challenge"
 
-    def evaluate(self) -> float:
+    def evaluate(self) -> tuple[float, dict[str, int]]:
         """Evaluate model on ARC-Challenge.
 
         Returns:
-            Accuracy as a float between 0 and 1
+            Accuracy as a float between 0 and 1, and the counts for the report
         """
         dataset = load_dataset("allenai/ai2_arc", "ARC-Challenge", split="test")
         dataset = dataset.select(range(min(self.num_samples, len(dataset))))
@@ -146,11 +151,11 @@ class GSM8KEvaluator:
         self.num_samples = num_samples
         self.name = "GSM8K"
 
-    def evaluate(self) -> float:
+    def evaluate(self) -> tuple[float, dict[str, int]]:
         """Evaluate model on GSM8K.
 
         Returns:
-            Accuracy as a float between 0 and 1
+            Accuracy as a float between 0 and 1, and the counts for the report
         """
         dataset = load_dataset("openai/gsm8k", "main", split="test")
         dataset = dataset.select(range(min(self.num_samples, len(dataset))))
@@ -186,7 +191,11 @@ class GSM8KEvaluator:
             for item, number in zip(dataset, numbers)
             if number is not None
         )
-        return correct / len(responses)
+        return correct / len(responses), {
+            "questions": len(responses),
+            "unreadable": unreadable,
+            "cut_off": cut_off,
+        }
 
     @staticmethod
     def _extract_number(text: str) -> float | None:
@@ -213,6 +222,9 @@ class BenchmarkSuite:
         self.model = model
         self.evaluators = []
 
+        # benchmark -> its counts for the report, like the unreadable answers
+        self.counts: dict[str, dict[str, int]] = {}
+
         for name in benchmark_suites:
             if name == "hellaswag":
                 self.evaluators.append(HellaSwagEvaluator(model, samples))
@@ -234,8 +246,9 @@ class BenchmarkSuite:
         for evaluator in self.evaluators:
             logger.info(f"Running {evaluator.name} benchmark...")
             try:
-                score = evaluator.evaluate()
+                score, counts = evaluator.evaluate()
                 results[evaluator.name] = score
+                self.counts[evaluator.name] = counts
                 logger.info(f"{evaluator.name}: {score:.1%}")
             except Exception as e:
                 logger.error(f"{evaluator.name} failed: {e}")
