@@ -290,6 +290,9 @@ def convert_and_quantize(model_path: str, settings: Settings) -> list[Path]:
             except Exception as e:
                 print(f"[red]Failed to quantize {quant_type}: {e}[/]")
 
+    if quant_jobs and not gguf_files:
+        raise RuntimeError("No file could be quantized, see the errors above")
+
     # Step 3: Cleanup F16 if requested
     if settings.gguf_cleanup_f16 and f16_path.exists():
         f16_path.unlink()
