@@ -164,7 +164,9 @@ def show_config(ctx):
     except ValidationError as error:
         print(f"[red]Configuration contains [bold]{error.error_count()}[/] errors:[/]")
         for err in error.errors():
-            print(f"[bold]{err['loc'][0]}[/]: [yellow]{err['msg']}[/]")
+            # Some errors have no location. Their message names the settings.
+            name = f"[bold]{err['loc'][0]}[/]: " if err["loc"] else ""
+            print(f"{name}[yellow]{err['msg']}[/]")
         sys.exit(1)
 
     # Show config status
