@@ -9,6 +9,7 @@ This module handles Optuna-based optimization:
 - Trial execution and scoring
 """
 
+import sqlite3
 from typing import Callable
 
 import optuna
@@ -120,6 +121,18 @@ def create_study(settings: Settings) -> Study:
     return study
 
 
+def _get_database_error(error: BaseException) -> BaseException:
+    """Return the last error in the chain of causes.
+
+    SQLAlchemy wraps the error of the database, and Optuna sometimes wraps that
+    again. The outer errors can blame something else, such as invalid data if the
+    database is locked. They also contain SQL and the name of the study.
+    """
+    while error.__cause__ is not None:
+        error = error.__cause__
+    return error
+
+
 def _load_or_create_study(settings: Settings) -> Study:
     """Open the study in the configured storage, creating it if needed."""
     try:
@@ -136,37 +149,36 @@ def _load_or_create_study(settings: Settings) -> Study:
         )
         return study
 
-    except OSError as e:
-        error_str = str(e).lower()
-        if "database is locked" in error_str or "locked" in error_str:
-            print("[red]Database is locked. Another process may be using it.[/]")
+    except Exception as e:
+        error = _get_database_error(e)
+        reason = str(error) if isinstance(error, sqlite3.Error) else ""
+
+        if "is locked" in reason:
+            print("[red]Study database is locked by another process[/]")
             print("[yellow]Solutions:[/]")
-            print("  1. Wait for other process to finish")
-            print("  2. Kill other heretic processes")
-            print(
-                f"  3. If stuck, delete: {settings.storage.replace('sqlite:///', '')}"
-            )
+            print("  1. Wait until the other process has finished, or stop it")
+            print("  2. Set --storage to another file, which starts a new study")
             raise ConfigurationError(
-                "Optuna database is locked. Another process may be using it."
+                f"Study database is locked by another process: {settings.storage}"
             ) from e
-        elif is_disk_full(e):
+
+        if is_disk_full(error) or "disk is full" in reason:
             print("[red]Insufficient Disk Space[/]")
             print("[yellow]Free up disk space and try again[/]")
             raise ConfigurationError(
-                f"Insufficient disk space for Optuna database: {settings.storage}"
+                f"Insufficient disk space for study database: {settings.storage}"
             ) from e
-        elif "corrupt" in error_str:
-            print(f"[red]Database may be corrupted: {e}[/]")
-            print("[yellow]Backup and delete the .db file to start fresh.[/]")
-            raise ConfigurationError(
-                f"Optuna database corrupted: {settings.storage}"
-            ) from e
-        raise
 
-    except Exception as e:
-        print(f"[red]Failed to create Optuna study: {e}[/]")
+        if "malformed" in reason or "not a database" in reason:
+            print(f"[red]Study database is damaged: {error}[/]")
+            print("[yellow]Set --storage to another file, which starts a new study[/]")
+            raise ConfigurationError(
+                f"Study database is damaged: {settings.storage}"
+            ) from e
+
+        print(f"[red]Failed to open the study: {error}[/]")
         print("[yellow]Check storage path and permissions[/]")
-        raise ConfigurationError(f"Failed to create Optuna study: {e}") from e
+        raise ConfigurationError(f"Failed to open the study: {error}") from e
 
 
 def enqueue_warm_start_trials(
