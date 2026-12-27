@@ -19,22 +19,39 @@ from safetensors import SafetensorError
 TRAP_PATH = "/workspace/disk/storage"
 WINDOWS_TRAP_PATH = r"C:\disk\workspace"
 
+
+def windows_error(code: int) -> OSError:
+    """Build an error as Windows raises it, on every system."""
+    error = OSError(errno.EINVAL, "Espace insuffisant")
+    error.winerror = code
+    return error
+
+
 # Errors that mean the disk is full.
 DISK_FULL_ERRORS = {
     "enospc": OSError(errno.ENOSPC, "No space left on device", TRAP_PATH),
-    "edquot": OSError(errno.EDQUOT, "Disk quota exceeded", TRAP_PATH),
+    # Only the error code identifies this one, and only the text the next one.
+    "edquot": OSError(errno.EDQUOT, "Quota", TRAP_PATH),
+    "quota_text": OSError("Disk quota exceeded (os error 122)"),
     # A translated libc message. Only the error code identifies this one.
     "enospc_german": OSError(
         errno.ENOSPC, "Kein Speicherplatz mehr auf dem Gerat verfugbar", TRAP_PATH
     ),
-    # Windows reports a full disk without an errno.
+    # Only the Windows code identifies these.
+    "winerror_39": windows_error(39),
+    "winerror_112": windows_error(112),
+    "winerror_1295": windows_error(1295),
+    # Libraries written in Rust raise errors without an errno.
     "windows_112": OSError("There is not enough space on the disk. (os error 112)"),
     "not_enough_disk_space": OSError("Not enough disk space. Needed: 5 GB"),
 }
 
 # Errors that do not mean the disk is full, but name a path that says "disk",
-# "space" or "storage".
+# "space" or "storage", or even "no space left".
 OTHER_ERRORS = {
+    "eexist_no_space_left": FileExistsError(
+        errno.EEXIST, "File exists", "/no space left/model"
+    ),
     "eexist": FileExistsError(errno.EEXIST, "File exists", TRAP_PATH),
     "eexist_windows": FileExistsError(errno.EEXIST, "File exists", WINDOWS_TRAP_PATH),
     "eio": OSError(errno.EIO, "Input/output error", TRAP_PATH),
@@ -225,6 +242,18 @@ class TestIsDiskFull:
             is True
         )
 
+    @pytest.mark.parametrize(("platform", "full"), [("win32", True), ("linux", False)])
+    @pytest.mark.parametrize("code", [39, 112])
+    def test_code_in_text_counts_only_on_windows(
+        self, monkeypatch, platform, full, code
+    ):
+        """On other systems, the same codes mean something else."""
+        from bruno.utils import is_disk_full
+
+        error = SafetensorError(f"Espace insuffisant (os error {code})")
+        monkeypatch.setattr("sys.platform", platform)
+        assert is_disk_full(error) is full
+
 
 class TestEveryPlaceReportsAFullDisk:
     """Every place says that the disk is full if it is."""
@@ -251,6 +280,13 @@ class TestEveryPlaceReportsAFullDisk:
             SafetensorError("I/O error: No space left on device (os error 28)"),
             capsys,
             tmp_path,
+        )
+        assert says_disk_is_full(output)
+
+    def test_safetensors_error_during_upload_is_reported(self, capsys):
+        """The weights are written to a temporary folder before the upload."""
+        output = run_upload_model_huggingface(
+            SafetensorError("I/O error: No space left on device (os error 28)"), capsys
         )
         assert says_disk_is_full(output)
 

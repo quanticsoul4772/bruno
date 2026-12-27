@@ -147,7 +147,9 @@ def upload_model_huggingface(
             print(f"[red]HuggingFace Hub Error: {error}[/]")
         return False
 
-    except OSError as error:
+    # The weights are first written to a temporary folder by safetensors, which has
+    # an error of its own.
+    except (OSError, SafetensorError) as error:
         if is_disk_full(error):
             print("[red]Insufficient Disk Space[/]")
             print("[yellow]Free up space for model upload[/]")

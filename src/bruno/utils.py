@@ -3,6 +3,7 @@
 
 import errno
 import gc
+import sys
 import time
 from functools import wraps
 from importlib.metadata import version
@@ -61,6 +62,9 @@ _DISK_FULL_MESSAGES = (
     "disk quota exceeded",
 )
 
+# Windows codes for a full disk (39, 112) and a used-up quota (1295).
+_DISK_FULL_WINDOWS_CODES = (39, 112, 1295)
+
 
 def is_disk_full(error: BaseException) -> bool:
     """Report whether an error means that the disk is full.
@@ -68,8 +72,8 @@ def is_disk_full(error: BaseException) -> bool:
     The words "disk" and "space" alone are not enough: an error carries the
     path or the model name it is about, so "/workspace", "C:\\disk" or a
     repository called "disk-usage" can put them into an error that has
-    nothing to do with a full disk. Match the error code instead, and fall
-    back to the wordings a full disk actually produces.
+    nothing to do with a full disk. The code of the error decides. Only if it
+    has none, the text is searched for the usual wordings of a full disk.
 
     Args:
         error: The error to examine.
@@ -77,13 +81,29 @@ def is_disk_full(error: BaseException) -> bool:
     Returns:
         True if the error means that the disk is full.
     """
-    # EDQUOT is missing on some platforms, so look it up defensively.
-    disk_full_errnos = {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
-    if getattr(error, "errno", None) in disk_full_errnos:
+    # Python turns 39 and 1295 into EINVAL, which has other meanings too.
+    # The attribute winerror exists only on Windows.
+    error_code = getattr(error, "errno", None)
+    if (
+        error_code in (errno.ENOSPC, errno.EDQUOT)
+        or getattr(error, "winerror", None) in _DISK_FULL_WINDOWS_CODES
+    ):
         return True
 
-    # Errors without an errno, such as SafetensorError, only have their text.
+    # The text can contain a path, such as a folder named "no space left".
+    if error_code is not None:
+        return False
+
     error_message = str(error).lower()
+
+    # Libraries written in Rust, such as safetensors, only give the code in the
+    # text, which is in the language of the system. On other systems, 39 and 112
+    # mean something else.
+    if sys.platform == "win32" and any(
+        f"(os error {code})" in error_message for code in _DISK_FULL_WINDOWS_CODES
+    ):
+        return True
+
     return any(message in error_message for message in _DISK_FULL_MESSAGES)
 
 
