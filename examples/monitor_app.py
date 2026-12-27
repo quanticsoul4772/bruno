@@ -1631,7 +1631,6 @@ def main() -> None:
     monitor = StudyMonitor(STORAGE_URL, STUDY_NAME)
 
     logger.info("Bruno Monitor - Starting...")
-    logger.info(f"Storage: {STORAGE_URL}")
     logger.info(f"Study: {STUDY_NAME}")
     logger.info(f"Refresh interval: {REFRESH_INTERVAL}s")
     logger.info(f"Target trials: {TARGET_TRIALS}")
@@ -1643,7 +1642,7 @@ def main() -> None:
 
     # Check if study exists
     if monitor.load_study() is None:
-        logger.warning(f"Study '{STUDY_NAME}' not found in {STORAGE_URL}")
+        logger.warning(f"Study '{STUDY_NAME}' not found. Check --study and --storage.")
         logger.info("The dashboard will show available studies once data is available.")
     else:
         stats = monitor.get_summary_stats()
