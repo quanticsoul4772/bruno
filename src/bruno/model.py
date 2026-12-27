@@ -48,7 +48,7 @@ from .exceptions import (
     WeightModificationError,
 )
 from .logging import get_logger
-from .utils import batchify, empty_cache, print
+from .utils import batchify, empty_cache, is_disk_full, print
 
 logger = get_logger(__name__)
 
@@ -1038,12 +1038,7 @@ class Model:
                 ) from error
             except OSError as error:
                 # Check if disk space error
-                error_msg = str(error).lower()
-                if (
-                    "disk" in error_msg
-                    or "space" in error_msg
-                    or "storage" in error_msg
-                ):
+                if is_disk_full(error):
                     print()
                     print("[red]Insufficient Disk Space[/]")
                     print("[yellow]Solutions:[/]")
@@ -4891,7 +4886,7 @@ class Model:
 
         except OSError as e:
             error_msg = str(e).lower()
-            if "disk" in error_msg or "space" in error_msg:
+            if is_disk_full(e):
                 logger.warning(
                     f"Insufficient disk space for circuit cache: {e}. "
                     f"Circuits will be recomputed on next run."

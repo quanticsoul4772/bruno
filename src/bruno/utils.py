@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2025  Philipp Emanuel Weidmann <pew@worldwidemann.com>
 
+import errno
 import gc
 import time
 from functools import wraps
@@ -45,11 +46,45 @@ __all__ = [
     "BatchSizeError",
     "print",
     "empty_cache",
+    "is_disk_full",
     "load_prompts",
     "batchify",
     "get_gpu_memory_info",
     "retry_with_backoff",
 ]
+
+# Wordings that mean a full disk, in the text of an error that carries no errno.
+_DISK_FULL_MESSAGES = (
+    "no space left",
+    "not enough space",
+    "not enough disk space",
+    "disk quota exceeded",
+)
+
+
+def is_disk_full(error: BaseException) -> bool:
+    """Report whether an error means that the disk is full.
+
+    The words "disk" and "space" alone are not enough: an error carries the
+    path or the model name it is about, so "/workspace", "C:\\disk" or a
+    repository called "disk-usage" can put them into an error that has
+    nothing to do with a full disk. Match the error code instead, and fall
+    back to the wordings a full disk actually produces.
+
+    Args:
+        error: The error to examine.
+
+    Returns:
+        True if the error means that the disk is full.
+    """
+    # EDQUOT is missing on some platforms, so look it up defensively.
+    disk_full_errnos = {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
+    if getattr(error, "errno", None) in disk_full_errnos:
+        return True
+
+    # Errors without an errno, such as SafetensorError, only have their text.
+    error_message = str(error).lower()
+    return any(message in error_message for message in _DISK_FULL_MESSAGES)
 
 
 def retry_with_backoff(
@@ -417,8 +452,7 @@ def load_prompts(specification: DatasetSpecification) -> list[str]:
             raise
         except OSError as e:
             # Check if disk space error
-            error_msg = str(e).lower()
-            if "disk" in error_msg or "space" in error_msg or "storage" in error_msg:
+            if is_disk_full(e):
                 print("[red]Insufficient Disk Space[/]")
                 print("[yellow]Solutions:[/]")
                 print("  1. Free up disk space")

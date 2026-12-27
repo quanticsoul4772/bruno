@@ -25,7 +25,7 @@ from ..transfer import (
     get_warm_start_params,
     get_warm_start_variations,
 )
-from ..utils import print
+from ..utils import is_disk_full, print
 
 # Increase this whenever the same edit would get a different score, so that a study
 # never mixes trials that are not comparable.
@@ -149,7 +149,7 @@ def _load_or_create_study(settings: Settings) -> Study:
             raise ConfigurationError(
                 "Optuna database is locked. Another process may be using it."
             ) from e
-        elif "disk" in error_str or "space" in error_str:
+        elif is_disk_full(e):
             print("[red]Insufficient Disk Space[/]")
             print("[yellow]Free up disk space and try again[/]")
             raise ConfigurationError(
