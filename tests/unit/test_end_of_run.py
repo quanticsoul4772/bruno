@@ -651,13 +651,15 @@ def test_auto_select_without_finished_trials(run_to_end, capsys):
 @pytest.mark.parametrize(
     ("hf_upload", "saved", "uploaded", "converted", "gguf_uploaded", "finished"),
     [
-        ("user/repo", True, True, [["x.gguf"]], True, True),
-        ("user/repo", False, True, [["x.gguf"]], True, False),
-        ("user/repo", True, False, [["x.gguf"]], True, False),
+        ("user/repo", True, True, [(["x.gguf"], [])], True, True),
+        ("user/repo", False, True, [(["x.gguf"], [])], True, False),
+        ("user/repo", True, False, [(["x.gguf"], [])], True, False),
         ("user/repo", True, True, FileNotFoundError("no llama.cpp"), True, False),
         ("user/repo", True, True, RuntimeError("failed"), True, False),
-        ("user/repo", True, True, [["x.gguf"]], False, False),
-        (None, False, True, [["x.gguf"]], True, False),
+        ("user/repo", True, True, [(["x.gguf"], [])], False, False),
+        (None, False, True, [(["x.gguf"], [])], True, False),
+        ("user/repo", True, True, [(["x.gguf"], ["Q8_0"])], True, False),
+        (None, True, True, [(["x.gguf"], ["Q8_0"])], True, False),
     ],
 )
 def test_auto_select_ends_with_an_error_status_if_something_is_missing(
@@ -676,7 +678,7 @@ def test_auto_select_ends_with_an_error_status_if_something_is_missing(
     with (
         patch("bruno.main.upload_model_huggingface", return_value=uploaded) as upload,
         patch(phase + "convert_and_quantize", side_effect=converted) as convert,
-        patch(phase + "generate_gguf_readme"),
+        patch(phase + "generate_gguf_readme") as readme,
         patch(phase + "upload_gguf_files", return_value=gguf_uploaded) as upload_gguf,
         nullcontext() if finished else pytest.raises(SystemExit) as stopped,
     ):
@@ -692,7 +694,9 @@ def test_auto_select_ends_with_an_error_status_if_something_is_missing(
         )
     convert.assert_called_once()
     assert upload.call_count == bool(hf_upload)
-    assert upload_gguf.call_count == (bool(hf_upload) and converted == [["x.gguf"]])
+    assert upload_gguf.call_count == (bool(hf_upload) and isinstance(converted, list))
+    for call in readme.call_args_list + upload_gguf.call_args_list:
+        assert call.kwargs["gguf_files"] == ["x.gguf"]
     output = capsys.readouterr().out
     summary = output.index("ABLITERATION SUMMARY REPORT")
     check = output.index("Original model: counted")

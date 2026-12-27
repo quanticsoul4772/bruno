@@ -12,6 +12,7 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 from huggingface_hub import HfApi
+from rich.markup import escape
 
 from ..config import Settings
 from ..utils import print
@@ -216,7 +217,9 @@ def quantize_gguf(
     return output_gguf
 
 
-def convert_and_quantize(model_path: str, settings: Settings) -> list[Path]:
+def convert_and_quantize(
+    model_path: str, settings: Settings
+) -> tuple[list[Path], list[str]]:
     """Full pipeline: HF model -> F16 GGUF -> multiple quantized GGUFs.
 
     Args:
@@ -224,7 +227,8 @@ def convert_and_quantize(model_path: str, settings: Settings) -> list[Path]:
         settings: Configuration settings with GGUF options
 
     Returns:
-        List of paths to created GGUF files (including F16 if not cleaned up)
+        List of paths to created GGUF files (including F16 if not cleaned up), and
+        list of quantization types that failed
     """
     model_name = Path(model_path).name
     output_dir = Path(settings.gguf_output_dir)
@@ -259,9 +263,12 @@ def convert_and_quantize(model_path: str, settings: Settings) -> list[Path]:
 
     # Step 3: Quantize to multiple formats (parallel)
     gguf_files = []
+    failed = []
     quant_jobs = {}
+    # The F16 file is already there.
+    quant_types = [qt for qt in settings.gguf_quantizations if qt != "F16"]
 
-    for quant_type in settings.gguf_quantizations:
+    for quant_type in quant_types:
         quant_path = output_dir / f"{model_name}-{quant_type}.gguf"
         quant_jobs[quant_type] = quant_path
 
@@ -270,8 +277,7 @@ def convert_and_quantize(model_path: str, settings: Settings) -> list[Path]:
     # Add imatrix suffix to filenames if used
     if imatrix_path:
         quant_jobs = {
-            qt: output_dir / f"{model_name}-{qt}-imat.gguf"
-            for qt in settings.gguf_quantizations
+            qt: output_dir / f"{model_name}-{qt}-imat.gguf" for qt in quant_types
         }
 
     with ProcessPoolExecutor(max_workers=2) as executor:
@@ -289,19 +295,24 @@ def convert_and_quantize(model_path: str, settings: Settings) -> list[Path]:
                 gguf_files.append(Path(result_path))
             except Exception as e:
                 print(f"[red]Failed to quantize {quant_type}: {e}[/]")
+                failed.append(quant_type)
 
     if quant_jobs and not gguf_files:
         raise RuntimeError("No file could be quantized, see the errors above")
 
-    # Step 3: Cleanup F16 if requested
-    if settings.gguf_cleanup_f16 and f16_path.exists():
-        f16_path.unlink()
-        print(f"Cleaned up F16 intermediate: {f16_path.name}")
+    # Step 3: Cleanup F16 if requested, but not if it is one of the wanted files
+    cleanup = settings.gguf_cleanup_f16 and "F16" not in settings.gguf_quantizations
+    if cleanup and f16_path.exists():
+        if failed:
+            print(f"Kept {escape(str(f16_path))} to make the missing files from")
+        else:
+            f16_path.unlink()
+            print(f"Cleaned up F16 intermediate: {f16_path.name}")
     elif f16_path.exists():
         gguf_files.insert(0, f16_path)
 
     print(f"\n[bold green]Created {len(gguf_files)} GGUF files[/]")
-    return gguf_files
+    return gguf_files, failed
 
 
 def generate_gguf_readme(
