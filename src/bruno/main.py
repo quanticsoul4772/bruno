@@ -33,6 +33,7 @@ but the phase modules provide cleaner interfaces for testing and extension.
 
 import math
 import os
+import sys
 import time
 import warnings
 from collections.abc import Sequence
@@ -152,7 +153,7 @@ def run():
         print(
             "Run [bold]bruno -h[/] or see [bold]config.default.toml[/] for details about configuration parameters."
         )
-        return
+        sys.exit(1)
 
     # Log configuration status and effective settings
     config_found = log_config_status()
@@ -1632,7 +1633,7 @@ def run():
     if settings.auto_select:
         if not best_trials:
             print("[red]No Pareto-optimal trials found. Cannot auto-select.[/]")
-            return
+            sys.exit(1)
 
         # The first trial is the best one
         trial = best_trials[0]
@@ -1662,7 +1663,7 @@ def run():
             save_directory = f"./{auto_model_name}-heretic"
 
         # Phase 4: Save model using phase module
-        save_model_local(model, save_directory)
+        finished = save_model_local(model, save_directory)
 
         # Auto-upload to HuggingFace if --hf-upload is specified
         if settings.hf_upload:
@@ -1670,7 +1671,7 @@ def run():
             validation_report = get_validation_report(trial)
             features_active = feature_tracker.get_summary()["active"]
 
-            upload_model_huggingface(
+            uploaded = upload_model_huggingface(
                 model=model,
                 settings=settings,
                 trial=trial,
@@ -1678,6 +1679,7 @@ def run():
                 validation_report=validation_report,
                 features_active=features_active,
             )
+            finished = finished and uploaded
 
         # Phase 5: GGUF conversion (Feature 4-5)
         if settings.enable_gguf_conversion:
@@ -1700,17 +1702,20 @@ def run():
                         model_name=Path(save_directory).name,
                         gguf_files=gguf_files,
                     )
-                    upload_gguf_files(
+                    uploaded = upload_gguf_files(
                         gguf_files=gguf_files,
                         base_repo_id=settings.hf_upload,
                         token=get_token(),
                         model_card_text=model_card,
                     )
+                    finished = finished and uploaded
 
             except FileNotFoundError as e:
                 print(f"[yellow]GGUF conversion skipped: {e}[/]")
+                finished = False
             except Exception as e:
                 print(f"[red]GGUF conversion failed: {e}[/]")
+                finished = False
 
         # Print summary report
         from .summary import AbliterationSummary
@@ -1740,10 +1745,16 @@ def run():
 
         summary.print_report()
 
+        if not finished:
+            print()
+            print("[red]Not everything was saved or uploaded, see the errors above[/]")
+
         # This comes last, so that an error cannot stop anything else.
         if evaluator.can_check_thinking:
             check_with_thinking()
 
+        if not finished:
+            sys.exit(1)
         return
 
     # Interactive mode
@@ -2002,6 +2013,7 @@ def main():
         print("  - Reducing batch_size")
         print("  - Using --cache-weights false for large models")
         print("  - Checking for corrupted model weights")
+        sys.exit(1)
     except GateAbliterationError as error:
         print()
         print("[red]Abliteration Failed: Gate Abliteration Error[/]")
@@ -2018,6 +2030,7 @@ def main():
         print(
             "  - Disabling two-stage MoE abliteration: --use-two-stage-moe-abliteration false"
         )
+        sys.exit(1)
     except MoEAbliterationError as error:
         print()
         print("[red]Abliteration Failed: MoE-Specific Error[/]")
@@ -2034,6 +2047,7 @@ def main():
         )
         print("  - Lowering moe_expert_activation_threshold")
         print("  - Using standard abliteration instead of MoE-targeted")
+        sys.exit(1)
     except ResidualExtractionError as error:
         print()
         print("[red]Abliteration Failed: Residual Extraction Error[/]")
@@ -2048,6 +2062,7 @@ def main():
         print("  - Reducing batch_size")
         print("  - Using a smaller model")
         print("  - Checking prompt dataset for invalid characters")
+        sys.exit(1)
     except BaseException as error:
         # Transformers appears to handle KeyboardInterrupt (or BaseException)
         # internally in some places, which can re-raise a different error in the handler,

@@ -11,6 +11,13 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from bruno.exceptions import (
+    GateAbliterationError,
+    MoEAbliterationError,
+    ResidualExtractionError,
+    WeightModificationError,
+)
+
 
 class TestMainEntryPoint:
     """Test main() function error handling."""
@@ -41,6 +48,30 @@ class TestMainEntryPoint:
                 with patch("bruno.main.print"):
                     # Should not raise because __context__ is KeyboardInterrupt
                     main()
+
+    @pytest.mark.parametrize(
+        ("error", "message"),
+        [
+            (WeightModificationError, "Weight Modification Error"),
+            (GateAbliterationError, "Gate Abliteration Error"),
+            (MoEAbliterationError, "MoE-Specific Error"),
+            (ResidualExtractionError, "Residual Extraction Error"),
+        ],
+    )
+    def test_main_ends_with_an_error_status(self, error, message, capsys):
+        """Test that a script can see that the run has failed."""
+        from bruno.main import main
+
+        with (
+            patch("bruno.main.install"),
+            patch("bruno.main.run", side_effect=error("the cause")),
+            pytest.raises(SystemExit) as stopped,
+        ):
+            main()
+        assert stopped.value.code == 1
+        output = capsys.readouterr().out
+        assert message in output
+        assert "the cause" in output
 
     def test_main_reraises_other_exceptions(self):
         """Test main() re-raises non-KeyboardInterrupt exceptions."""
@@ -77,8 +108,10 @@ class TestRunValidationErrors:
         with patch("bruno.main.Settings", side_effect=validation_error):
             with patch("bruno.main.print") as mock_print:
                 with patch("bruno.main.os.environ", {}):
-                    # Should return early without crashing
-                    run()
+                    # Should end early with an error status
+                    with pytest.raises(SystemExit) as stopped:
+                        run()
+                    assert stopped.value.code == 1
 
                     # Should have printed error messages
                     assert mock_print.call_count >= 1

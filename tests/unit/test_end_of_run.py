@@ -642,5 +642,62 @@ def test_menu_lists_trials_within_the_kl_limit_first(run_to_end):
 
 
 def test_auto_select_without_finished_trials(run_to_end, capsys):
-    run_to_end(trials={"best_trials": []}, auto_select=True)
+    with pytest.raises(SystemExit) as stopped:
+        run_to_end(trials={"best_trials": []}, auto_select=True)
+    assert stopped.value.code == 1
     assert "Cannot auto-select" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("hf_upload", "saved", "uploaded", "converted", "gguf_uploaded", "finished"),
+    [
+        ("user/repo", True, True, [["x.gguf"]], True, True),
+        ("user/repo", False, True, [["x.gguf"]], True, False),
+        ("user/repo", True, False, [["x.gguf"]], True, False),
+        ("user/repo", True, True, FileNotFoundError("no llama.cpp"), True, False),
+        ("user/repo", True, True, RuntimeError("failed"), True, False),
+        ("user/repo", True, True, [["x.gguf"]], False, False),
+        (None, False, True, [["x.gguf"]], True, False),
+    ],
+)
+def test_auto_select_ends_with_an_error_status_if_something_is_missing(
+    run_to_end,
+    run_trial,
+    capsys,
+    hf_upload,
+    saved,
+    uploaded,
+    converted,
+    gguf_uploaded,
+    finished,
+):
+    """The other steps, the summary and the check with thinking still follow."""
+    phase = "bruno.phases.gguf_conversion."
+    with (
+        patch("bruno.main.upload_model_huggingface", return_value=uploaded) as upload,
+        patch(phase + "convert_and_quantize", side_effect=converted) as convert,
+        patch(phase + "generate_gguf_readme"),
+        patch(phase + "upload_gguf_files", return_value=gguf_uploaded) as upload_gguf,
+        nullcontext() if finished else pytest.raises(SystemExit) as stopped,
+    ):
+        run_to_end(
+            trials={
+                "on_score": lambda: run_trial.save.configure_mock(return_value=saved),
+                "count_thinking_refusals": lambda: "counted",
+            },
+            auto_select=True,
+            hf_upload=hf_upload,
+            enable_gguf_conversion=True,
+            gguf_upload=True,
+        )
+    convert.assert_called_once()
+    assert upload.call_count == bool(hf_upload)
+    assert upload_gguf.call_count == (bool(hf_upload) and converted == [["x.gguf"]])
+    output = capsys.readouterr().out
+    summary = output.index("ABLITERATION SUMMARY REPORT")
+    check = output.index("Original model: counted")
+    # The message comes before the check, because the check can stop.
+    message = output.find("Not everything was saved or uploaded")
+    assert message == -1 if finished else summary < message < check
+    if not finished:
+        assert stopped.value.code == 1

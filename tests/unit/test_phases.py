@@ -3,7 +3,11 @@
 
 """Unit tests for the heretic.phases module."""
 
+from unittest.mock import MagicMock
+
+import pytest
 import torch
+from safetensors import SafetensorError
 
 
 class TestDatasetBundle:
@@ -180,3 +184,28 @@ class TestPhaseModuleImports:
                 upload_model_huggingface,
             ]
         )
+
+
+class TestSaveModelLocal:
+    """Test that a failed save is noticed."""
+
+    def test_path_is_a_file(self, tmp_path, capsys):
+        """Transformers only logs this error."""
+        from bruno.phases import save_model_local
+
+        path = tmp_path / "workspace"
+        path.touch()
+        assert save_model_local(MagicMock(), str(path)) is False
+        output = capsys.readouterr().out
+        assert "Failed to save model" in output
+        assert "Insufficient Disk Space" not in output
+
+    @pytest.mark.parametrize("error", [OSError, SafetensorError])
+    def test_disk_is_full(self, tmp_path, capsys, error):
+        """The weights are written by safetensors, which has an error of its own."""
+        from bruno.phases import save_model_local
+
+        model = MagicMock()
+        model.model.save_pretrained.side_effect = error("No space left on device")
+        assert save_model_local(model, str(tmp_path / "new" / "model")) is False
+        assert "Insufficient Disk Space" in capsys.readouterr().out

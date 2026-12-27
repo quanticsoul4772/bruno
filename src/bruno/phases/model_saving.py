@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from ..validation import ValidationReport
 from huggingface_hub.errors import HfHubHTTPError
 from optuna import Trial
+from safetensors import SafetensorError
 
 from ..config import Settings
 from ..evaluator import Evaluator
@@ -40,6 +41,8 @@ def save_model_local(
     """
     try:
         print(f"Saving model to [bold]{save_directory}[/]...")
+        # If the path is a file, save_pretrained() saves nothing and raises no error.
+        Path(save_directory).mkdir(parents=True, exist_ok=True)
         model.model.save_pretrained(save_directory)
         model.tokenizer.save_pretrained(save_directory)
         print(f"[bold green]Model saved to {save_directory}[/]")
@@ -50,8 +53,9 @@ def save_model_local(
         print("[yellow]Check directory permissions or choose different path[/]")
         return False
 
-    except OSError as e:
-        error_msg = str(e).lower()
+    except (OSError, SafetensorError) as e:
+        # The path can have "space" in its name, such as /workspace.
+        error_msg = str(e).replace(save_directory, "").lower()
         if "disk" in error_msg or "space" in error_msg:
             print("[red]Insufficient Disk Space[/]")
             print("[yellow]Free up space or choose different location[/]")
