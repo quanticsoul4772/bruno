@@ -15,15 +15,16 @@ from pydantic_settings import (
 def hide_password(storage: str | None) -> str | None:
     """Return the address of the study database in a form that can be printed.
 
-    Only SQLite's own addresses have no password. Of any other address, only the part
-    before the first colon is shown, because a password can be in many places.
+    The address of a SQLite file has no password. Of any other address, at most the
+    part before the first colon is shown, because a password can be in many places.
     """
-    if storage is None:
-        return None
-    kind, _, rest = storage.partition(":")
-    if kind == "sqlite" or not rest:
+    if storage is None or storage == "sqlite://" or storage.startswith("sqlite:///"):
         return storage
-    return f"{kind}:***"
+    kind, colon, _ = storage.partition(":")
+    # An address with a mistake can have password=... before the first colon.
+    if "=" in kind:
+        return "***"
+    return f"{kind}:***" if colon else kind
 
 
 class DatasetSpecification(BaseModel):

@@ -48,6 +48,9 @@ def clean(output: str) -> str:
         ("postgresql:/u:SECRET@h/d", HIDDEN_POSTGRESQL_URL),
         ("postgresql//u:SECRET@h/d", "postgresql//u:***"),
         ("u:SECRET@h/d", "u:***"),
+        ("sqlite://:SECRET@/x.db", "sqlite:***"),
+        ("postgresql//u@h/d?password=SECRET", "***"),
+        ("host=h password=SECRET options=a:b", "***"),
     ],
 )
 def test_password_is_hidden(storage, expected):
