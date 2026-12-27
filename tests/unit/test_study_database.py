@@ -7,16 +7,20 @@ The errors come from real SQLite files, because SQLite, SQLAlchemy and Optuna ea
 raise errors of their own.
 """
 
+import re
 import sqlite3
+import sys
 from contextlib import closing
+from unittest.mock import patch
 
+import optuna
 import pytest
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
 
 from bruno.config import Settings
 from bruno.exceptions import ConfigurationError
-from bruno.phases.optimization import _load_or_create_study
+from bruno.phases import create_study
 
 # The outer errors contain the name of the study. Only the text of the database's own
 # error may be searched.
@@ -26,6 +30,8 @@ LOCKED = "Study database is locked by another process"
 FULL = "Insufficient Disk Space"
 DAMAGED = "Study database is damaged"
 OTHER = "Failed to open the study"
+
+POSTGRESQL_URL = "postgresql://u:secret@h/d"
 
 
 @pytest.fixture(autouse=True)
@@ -65,26 +71,32 @@ def storage_url(path) -> str:
     return f"sqlite:///{path}?timeout=0"
 
 
-def open_study(path):
-    return _load_or_create_study(
-        Settings(model="org/tiny", storage=storage_url(path), study_name=STUDY_NAME)
+def open_study(storage, **settings):
+    return create_study(
+        Settings(model="org/tiny", storage=storage, study_name=STUDY_NAME, **settings)
     )
 
 
-def fail_to_open(path, capsys) -> tuple[str, str]:
+def read_output(capsys) -> str:
+    """Return the output without color codes and line breaks."""
+    output = re.sub(r"\x1b\[[0-9;]*m", "", capsys.readouterr().out)
+    return " ".join(output.split())
+
+
+def fail_to_open(storage, capsys) -> tuple[str, str]:
     """Return the output and the message of the error."""
     capsys.readouterr()
     with pytest.raises(ConfigurationError) as error:
-        open_study(path)
+        open_study(storage)
     assert error.value.__cause__ is not None
-    return " ".join(capsys.readouterr().out.split()), str(error.value)
+    return read_output(capsys), str(error.value)
 
 
 @pytest.fixture
 def database(tmp_path):
     """A database that already has the study."""
     path = tmp_path / "study.db"
-    open_study(path)
+    open_study(storage_url(path))
     return path
 
 
@@ -94,7 +106,7 @@ def test_locked(database, capsys, lock):
     before = database.read_bytes()
     with closing(sqlite3.connect(database, isolation_level=None)) as other:
         other.execute(f"BEGIN {lock}")
-        output, message = fail_to_open(database, capsys)
+        output, message = fail_to_open(storage_url(database), capsys)
 
     assert output == (
         f"{LOCKED} Solutions: "
@@ -106,6 +118,14 @@ def test_locked(database, capsys, lock):
     assert database.read_bytes() == before
 
 
+def check_damaged(output, message, reason, storage):
+    assert output == (
+        f"{DAMAGED}: {reason} Set --storage to another file, which starts a new study"
+    )
+    assert message == f"{DAMAGED}: {storage}"
+    assert "delete" not in output.lower()
+
+
 @pytest.mark.parametrize(
     ("damage", "reason"),
     [
@@ -114,33 +134,80 @@ def test_locked(database, capsys, lock):
             lambda content: content[:4096] + b"\xff" * (len(content) - 4096),
             "database disk image is malformed",
         ),
+        (
+            lambda content: content.replace(
+                b"tablealembic_version", b"table\xfflembic_version"
+            ),
+            "'utf-8' codec can't decode byte 0xff in position 27: invalid start byte",
+        ),
+        (
+            lambda content: content[:47] + b"\x7f" + content[48:],
+            "unsupported file format",
+        ),
     ],
-    ids=["plain_text", "overwritten"],
+    ids=["plain_text", "overwritten", "name", "header"],
 )
 def test_damaged(database, capsys, damage, reason):
-    """The file is not a database, or only its start is."""
-    before = damage(database.read_bytes())
+    """The file is not a database, or parts of it are overwritten."""
+    intact = database.read_bytes()
+    before = damage(intact)
+    assert before != intact
     database.write_bytes(before)
-    output, message = fail_to_open(database, capsys)
 
-    assert output == (
-        f"{DAMAGED}: {reason} Set --storage to another file, which starts a new study"
-    )
-    assert message == f"{DAMAGED}: {storage_url(database)}"
-    assert "delete" not in output.lower()
+    storage = storage_url(database)
+    check_damaged(*fail_to_open(storage, capsys), reason, storage)
     assert database.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("value", "reason"),
+    [
+        (
+            "'{'",
+            "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
+        ),
+        (
+            "CAST(x'22ff22' AS TEXT)",
+            "Could not decode to UTF-8 column 'study_user_attributes_value_json' "
+            "with text '\"\ufffd\"'",
+        ),
+    ],
+    ids=["json", "encoding"],
+)
+def test_damaged_when_resuming(database, capsys, value, reason):
+    """The study opens, but its attributes can't be read."""
+    with closing(sqlite3.connect(database)) as connection:
+        changed = connection.execute(
+            f"UPDATE study_user_attributes SET value_json = {value}"
+        )
+        assert changed.rowcount > 0
+        connection.commit()
+
+    storage = storage_url(database)
+    check_damaged(*fail_to_open(storage, capsys), reason, storage)
+
+
+def check_full(output, message, storage):
+    assert output == f"{FULL} Free up disk space and try again"
+    assert message == f"Insufficient disk space for study database: {storage}"
 
 
 def test_full(tmp_path, capsys, run_on_connect):
     """SQLite has the same error for a full disk and for its own limit."""
     run_on_connect("PRAGMA max_page_count=3")
-    path = tmp_path / "study.db"
-    output, message = fail_to_open(path, capsys)
+    storage = storage_url(tmp_path / "study.db")
+    check_full(*fail_to_open(storage, capsys), storage)
 
-    assert output == f"{FULL} Free up disk space and try again"
-    assert message == (
-        f"Insufficient disk space for study database: {storage_url(path)}"
+
+def test_full_when_resuming(tmp_path, capsys, run_on_connect):
+    """The study opens, but there is no space for its attributes."""
+    storage = storage_url(tmp_path / "study.db")
+    optuna.create_study(
+        study_name=STUDY_NAME, storage=storage, directions=["minimize", "minimize"]
     )
+    # SQLite raises a limit below the size of the file to that size.
+    run_on_connect("PRAGMA max_page_count=1")
+    check_full(*fail_to_open(storage, capsys), storage)
 
 
 def check_other(output, message, reason):
@@ -152,17 +219,80 @@ def check_other(output, message, reason):
 
 def test_path_is_a_folder(tmp_path, capsys):
     """Any other error is shown as it is."""
-    check_other(*fail_to_open(tmp_path, capsys), "unable to open database file")
+    check_other(
+        *fail_to_open(storage_url(tmp_path), capsys), "unable to open database file"
+    )
 
 
 def test_name_of_the_study_is_not_searched(database, capsys, run_on_connect):
     """This error is wrapped in one that contains the name of the study."""
     run_on_connect("PRAGMA query_only=1")
-    check_other(*fail_to_open(database, capsys), "attempt to write a readonly database")
+    check_other(
+        *fail_to_open(storage_url(database), capsys),
+        "attempt to write a readonly database",
+    )
+
+
+@pytest.mark.parametrize(
+    "text", ["no space left", "disk is full", "is locked", "malformed", "[/a]"]
+)
+def test_only_errors_of_the_database_are_searched(tmp_path, capsys, text):
+    """An error in the address repeats the address, which can look like markup."""
+    storage = f"sqlite:///{tmp_path / 'study.db'}?timeout={text}"
+    check_other(
+        *fail_to_open(storage, capsys), f"could not convert string to float: '{text}'"
+    )
+
+
+def test_markup_in_a_damaged_database(database, capsys):
+    """The text of the error is not markup."""
+    error = UnicodeDecodeError("utf-8", b"\xff", 0, 1, "[/a]")
+    storage = storage_url(database)
+    with patch("bruno.phases.optimization.optuna.create_study", side_effect=error):
+        output, message = fail_to_open(storage, capsys)
+    check_damaged(output, message, str(error), storage)
+    assert "[/a]" in output
+
+
+def test_address_is_only_a_file_name(capsys):
+    output, message = fail_to_open("study.db", capsys)
+    assert output.startswith(f"{OTHER}: Could not parse")
+    assert message.startswith(f"{OTHER}: Could not parse")
+
+
+def test_missing_driver(monkeypatch, capsys):
+    """Optuna's message is more helpful than its cause."""
+    monkeypatch.setitem(sys.modules, "psycopg2", None)
+    output, message = fail_to_open(POSTGRESQL_URL, capsys)
+    assert output.startswith(f"{OTHER}: ")
+    assert "Please install" in output
+    assert "secret" not in output + message
+
+
+def test_decoding_error_of_another_database(capsys):
+    """A driver can raise it for other reasons than damage."""
+    error = UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+    with patch("bruno.phases.optimization.optuna.create_study", side_effect=error):
+        output, message = fail_to_open(POSTGRESQL_URL, capsys)
+    check_other(output, message, str(error))
+    assert "secret" not in output + message
+
+
+def test_other_settings_are_not_an_error_of_the_database(database, capsys):
+    """This error already explains itself."""
+    storage = storage_url(database)
+    study = open_study(storage)
+    study.add_trial(optuna.trial.create_trial(values=[0.5, 0.5]))
+    capsys.readouterr()
+
+    with pytest.raises(ConfigurationError, match="other settings") as error:
+        open_study(storage, refusal_check_tokens=31)
+    assert error.value.__cause__ is None
+    assert read_output(capsys) == ""
 
 
 def test_new_file(tmp_path):
     """A study is created if nothing is wrong."""
     path = tmp_path / "study.db"
-    assert open_study(path).study_name == STUDY_NAME
+    assert open_study(storage_url(path)).study_name == STUDY_NAME
     assert path.exists()

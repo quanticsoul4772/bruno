@@ -151,8 +151,8 @@ def run_upload_model_huggingface(error: BaseException, capsys) -> str:
 
 
 def run_load_or_create_study(error: BaseException, capsys) -> str:
-    """phases.optimization._load_or_create_study()"""
-    from bruno.phases.optimization import _load_or_create_study
+    """phases.optimization.create_study()"""
+    from bruno.phases import create_study
 
     settings = MagicMock()
     settings.storage = f"sqlite:///{TRAP_PATH}/study.db"
@@ -161,7 +161,7 @@ def run_load_or_create_study(error: BaseException, capsys) -> str:
 
     with patch("bruno.phases.optimization.optuna.create_study", side_effect=error):
         with pytest.raises(Exception):
-            _load_or_create_study(settings)
+            create_study(settings)
     return capsys.readouterr().out
 
 
