@@ -24,7 +24,7 @@ from datasets import load_dataset
 from .error_tracker import record_suppressed_error
 from .exceptions import ValidationFileError
 from .logging import get_logger
-from .utils import empty_cache, print
+from .utils import empty_cache, is_disk_full, print
 
 logger = get_logger(__name__)
 
@@ -213,8 +213,7 @@ class ValidationReport:
                 f"Permission denied creating directory: {path.parent}"
             ) from e
         except OSError as e:
-            error_msg = str(e).lower()
-            if "disk" in error_msg or "space" in error_msg or "storage" in error_msg:
+            if is_disk_full(e):
                 print("[red]Insufficient Disk Space[/]")
                 print("[yellow]Solutions:[/]")
                 print("  1. Free up disk space")
@@ -275,8 +274,7 @@ class ValidationReport:
             print("  3. Try a different output path")
             raise ValidationFileError(f"Permission denied writing file: {path}") from e
         except OSError as e:
-            error_msg = str(e).lower()
-            if "disk" in error_msg or "space" in error_msg or "storage" in error_msg:
+            if is_disk_full(e):
                 print("[red]Disk Full: Cannot write file[/]")
                 print("[yellow]Free up disk space and try again[/]")
                 raise ValidationFileError(

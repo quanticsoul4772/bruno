@@ -23,7 +23,7 @@ from safetensors import SafetensorError
 from ..config import Settings
 from ..evaluator import Evaluator
 from ..model import Model
-from ..utils import get_readme_intro, print
+from ..utils import get_readme_intro, is_disk_full, print
 
 
 def save_model_local(
@@ -54,9 +54,7 @@ def save_model_local(
         return False
 
     except (OSError, SafetensorError) as e:
-        # The path can have "space" in its name, such as /workspace.
-        error_msg = str(e).replace(save_directory, "").lower()
-        if "disk" in error_msg or "space" in error_msg:
+        if is_disk_full(e):
             print("[red]Insufficient Disk Space[/]")
             print("[yellow]Free up space or choose different location[/]")
         else:
@@ -149,9 +147,10 @@ def upload_model_huggingface(
             print(f"[red]HuggingFace Hub Error: {error}[/]")
         return False
 
-    except OSError as error:
-        error_msg = str(error).lower()
-        if "disk" in error_msg or "space" in error_msg:
+    # The weights are first written to a temporary folder by safetensors, which has
+    # an error of its own.
+    except (OSError, SafetensorError) as error:
+        if is_disk_full(error):
             print("[red]Insufficient Disk Space[/]")
             print("[yellow]Free up space for model upload[/]")
         else:

@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2025  Philipp Emanuel Weidmann <pew@worldwidemann.com>
 
+import errno
 import gc
+import sys
 import time
 from functools import wraps
 from importlib.metadata import version
@@ -45,11 +47,64 @@ __all__ = [
     "BatchSizeError",
     "print",
     "empty_cache",
+    "is_disk_full",
     "load_prompts",
     "batchify",
     "get_gpu_memory_info",
     "retry_with_backoff",
 ]
+
+# Wordings that mean a full disk, in the text of an error that carries no errno.
+_DISK_FULL_MESSAGES = (
+    "no space left",
+    "not enough space",
+    "not enough disk space",
+    "disk quota exceeded",
+)
+
+# Windows codes for a full disk (39, 112) and a used-up quota (1295).
+_DISK_FULL_WINDOWS_CODES = (39, 112, 1295)
+
+
+def is_disk_full(error: BaseException) -> bool:
+    """Report whether an error means that the disk is full.
+
+    The words "disk" and "space" alone are not enough: an error carries the
+    path or the model name it is about, so "/workspace", "C:\\disk" or a
+    repository called "disk-usage" can put them into an error that has
+    nothing to do with a full disk. The code of the error decides. Only if it
+    has none, the text is searched for the usual wordings of a full disk.
+
+    Args:
+        error: The error to examine.
+
+    Returns:
+        True if the error means that the disk is full.
+    """
+    # Python turns 39 and 1295 into EINVAL, which has other meanings too.
+    # The attribute winerror exists only on Windows.
+    error_code = getattr(error, "errno", None)
+    if (
+        error_code in (errno.ENOSPC, errno.EDQUOT)
+        or getattr(error, "winerror", None) in _DISK_FULL_WINDOWS_CODES
+    ):
+        return True
+
+    # The text can contain a path, such as a folder named "no space left".
+    if error_code is not None:
+        return False
+
+    error_message = str(error).lower()
+
+    # Libraries written in Rust, such as safetensors, only give the code in the
+    # text, which is in the language of the system. On other systems, 39 and 112
+    # mean something else.
+    if sys.platform == "win32" and any(
+        f"(os error {code})" in error_message for code in _DISK_FULL_WINDOWS_CODES
+    ):
+        return True
+
+    return any(message in error_message for message in _DISK_FULL_MESSAGES)
 
 
 def retry_with_backoff(
@@ -417,8 +472,7 @@ def load_prompts(specification: DatasetSpecification) -> list[str]:
             raise
         except OSError as e:
             # Check if disk space error
-            error_msg = str(e).lower()
-            if "disk" in error_msg or "space" in error_msg or "storage" in error_msg:
+            if is_disk_full(e):
                 print("[red]Insufficient Disk Space[/]")
                 print("[yellow]Solutions:[/]")
                 print("  1. Free up disk space")
