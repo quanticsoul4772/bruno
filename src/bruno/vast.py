@@ -27,6 +27,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
+from .config import hide_password
 from .exceptions import ConfigurationError, SSHError
 from .logging import get_logger
 
@@ -2146,7 +2147,9 @@ def visualize_study(
         storage = f"sqlite:///{local_db}"
 
     # Load the study
-    console.print(f"\nLoading study '[cyan]{study_name}[/]' from {storage}...")
+    console.print(
+        f"\nLoading study '[cyan]{study_name}[/]' from {hide_password(storage)}..."
+    )
 
     try:
         study = optuna.load_study(

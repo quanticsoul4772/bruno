@@ -49,7 +49,7 @@ def generate_plots(
         study_name: Name of the study to load
         output_dir: Directory to save HTML plots
     """
-    print(f"Loading study '{study_name}' from {storage}...")
+    print(f"Loading study '{study_name}'...")
 
     try:
         study = optuna.load_study(
@@ -57,7 +57,7 @@ def generate_plots(
             storage=storage,
         )
     except KeyError:
-        print(f"Error: Study '{study_name}' not found in {storage}")
+        print(f"Error: Study '{study_name}' not found. Check --study and --storage.")
         print("\nAvailable studies:")
         summaries = optuna.study.get_all_study_summaries(storage)
         for s in summaries:
@@ -254,7 +254,7 @@ Examples:
     args = parser.parse_args()
 
     if args.list:
-        print(f"Studies in {args.storage}:")
+        print("Studies:")
         try:
             summaries = optuna.study.get_all_study_summaries(args.storage)
             for s in summaries:

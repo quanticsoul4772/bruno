@@ -20,7 +20,7 @@ from optuna.study import StudyDirection
 from rich.markup import escape
 from sqlalchemy.exc import DBAPIError
 
-from ..config import Settings
+from ..config import Settings, hide_password
 from ..exceptions import ConfigurationError
 from ..model import Model
 from ..transfer import (
@@ -113,7 +113,8 @@ def create_study(settings: Settings) -> Study:
                 or saved is None
             ):
                 raise ConfigurationError(
-                    f"Study '{settings.study_name}' in {settings.storage} has trials from "
+                    f"Study '{settings.study_name}' in "
+                    f"{hide_password(settings.storage)} has trials from "
                     "another version of bruno. They cannot be compared with new trials. "
                     "Set --study-name to a new name. The existing study is not changed."
                 )
@@ -124,7 +125,8 @@ def create_study(settings: Settings) -> Study:
             ]
             if changed:
                 raise ConfigurationError(
-                    f"Study '{settings.study_name}' in {settings.storage} has trials with "
+                    f"Study '{settings.study_name}' in "
+                    f"{hide_password(settings.storage)} has trials with "
                     f"other settings:{''.join(changed)}\n"
                     "They cannot be compared with new trials. Use the settings of the study, "
                     "or set --study-name to a new name. The existing study is not changed."
@@ -168,14 +170,16 @@ def _explain_study_error(error: Exception, settings: Settings) -> ConfigurationE
         print("  1. Wait until the other process has finished, or stop it")
         print("  2. Set --storage to another file, which starts a new study")
         return ConfigurationError(
-            f"Study database is locked by another process: {settings.storage}"
+            "Study database is locked by another process: "
+            f"{hide_password(settings.storage)}"
         )
 
     if "disk is full" in reason or (isinstance(cause, OSError) and is_disk_full(cause)):
         print("[red]Insufficient Disk Space[/]")
         print("[yellow]Free up disk space and try again[/]")
         return ConfigurationError(
-            f"Insufficient disk space for study database: {settings.storage}"
+            "Insufficient disk space for study database: "
+            f"{hide_password(settings.storage)}"
         )
 
     # Drivers of other databases can raise decoding errors for other reasons.
@@ -188,7 +192,9 @@ def _explain_study_error(error: Exception, settings: Settings) -> ConfigurationE
         damage = str(cause) or "it contains text that can't be decoded"
         print(f"[red]Study database is damaged: {escape(damage)}[/]")
         print("[yellow]Set --storage to another file, which starts a new study[/]")
-        return ConfigurationError(f"Study database is damaged: {settings.storage}")
+        return ConfigurationError(
+            f"Study database is damaged: {hide_password(settings.storage)}"
+        )
 
     print(f"[red]Failed to open the study: {escape(str(cause))}[/]")
     print("[yellow]Check storage path and permissions[/]")

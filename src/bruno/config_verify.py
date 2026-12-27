@@ -13,6 +13,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from .config import hide_password
 from .logging import get_logger
 from .utils import print
 
@@ -247,7 +248,7 @@ def print_config_summary(settings: "Settings") -> None:
     print(f"  model: {settings.model}")
     print(f"  n_trials: {settings.n_trials}")
     print(f"  study_name: {settings.study_name}")
-    print(f"  storage: {settings.storage}")
+    print(f"  storage: {hide_password(settings.storage)}")
     print(f"  batch_size: {settings.batch_size} (0 = auto)")
     print(f"  max_batch_size: {settings.max_batch_size}")
     print(f"  max_kl_divergence: {settings.max_kl_divergence}")
