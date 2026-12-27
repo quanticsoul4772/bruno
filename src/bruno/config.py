@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2025  Philipp Emanuel Weidmann <pew@worldwidemann.com>
 
-import re
 from typing import Dict, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -14,17 +13,17 @@ from pydantic_settings import (
 
 
 def hide_password(storage: str | None) -> str | None:
-    """Return the address of the study database without its password.
+    """Return the address of the study database in a form that can be printed.
 
-    This also works for an address with a mistake in it, which SQLAlchemy can't read.
+    Only SQLite's own addresses have no password. Of any other address, only the part
+    before the first colon is shown, because a password can be in many places.
     """
     if storage is None:
         return None
-    storage = re.sub(r"(://[^:/]*:).*@", r"\1***@", storage)
-    if storage.startswith("sqlite:"):
+    kind, _, rest = storage.partition(":")
+    if kind == "sqlite" or not rest:
         return storage
-    # The parameters of other databases can contain a password too.
-    return re.sub(r"\?.*", "?***", storage)
+    return f"{kind}:***"
 
 
 class DatasetSpecification(BaseModel):

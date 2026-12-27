@@ -3,11 +3,18 @@
 
 """Tests that the password of the storage address is not printed."""
 
+import logging
 import re
+import runpy
 import sqlite3
-from unittest.mock import patch
+import sys
+from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 import optuna
+
+# Imported before a test replaces plotly, so that it never keeps the stand-in.
+import optuna.visualization  # noqa: F401
 import pytest
 from click.testing import CliRunner
 
@@ -18,7 +25,9 @@ from bruno.phases import create_study
 from bruno.phases.optimization import SCORING_VERSION
 
 POSTGRESQL_URL = "postgresql://u:SECRET@h/d"
-HIDDEN_POSTGRESQL_URL = "postgresql://u:***@h/d"
+HIDDEN_POSTGRESQL_URL = "postgresql:***"
+
+REPOSITORY = Path(__file__).parents[2]
 
 
 def clean(output: str) -> str:
@@ -29,18 +38,16 @@ def clean(output: str) -> str:
 @pytest.mark.parametrize(
     ("storage", "expected"),
     [
-        ("postgresql://u:SECRET@h:5432/d", "postgresql://u:***@h:5432/d"),
-        ("mysql+pymysql://u:p%40SECRET@h/d", "mysql+pymysql://u:***@h/d"),
-        # A password with special characters that should have been encoded.
-        ("postgresql://u:SEC@RET@h/d", HIDDEN_POSTGRESQL_URL),
-        ("postgresql://u:SEC/RE:T@h/d", HIDDEN_POSTGRESQL_URL),
-        ("postgresql://u:SEC?RET@h/d", HIDDEN_POSTGRESQL_URL),
-        ("postgresql://me@corp:SECRET@h/d", "postgresql://me@corp:***@h/d"),
-        ("postgresql://:SECRET@h/d", "postgresql://:***@h/d"),
-        ("postgresql://u:SECRET@h:port/d", "postgresql://u:***@h:port/d"),
-        ("postgresql://u@h/d?password=SECRET", "postgresql://u@h/d?***"),
-        ("mssql+pyodbc:///?odbc_connect=PWD%3DSECRET", "mssql+pyodbc:///?***"),
-        ("sqlite+pysqlcipher://:SECRET@/x.db", "sqlite+pysqlcipher://:***@/x.db"),
+        (POSTGRESQL_URL, HIDDEN_POSTGRESQL_URL),
+        ("postgresql://u:SECRET@h/d?sslpassword=SEC@RET", HIDDEN_POSTGRESQL_URL),
+        ("postgresql://u:SEC\nRET@h/d", HIDDEN_POSTGRESQL_URL),
+        ("postgresql://u@h/d?password=SECRET", HIDDEN_POSTGRESQL_URL),
+        ("mssql+pyodbc:///?odbc_connect=PWD%3DSECRET", "mssql+pyodbc:***"),
+        ("sqlite+pysqlcipher://:SECRET@/x.db", "sqlite+pysqlcipher:***"),
+        # Addresses with a mistake.
+        ("postgresql:/u:SECRET@h/d", HIDDEN_POSTGRESQL_URL),
+        ("postgresql//u:SECRET@h/d", "postgresql//u:***"),
+        ("u:SECRET@h/d", "u:***"),
     ],
 )
 def test_password_is_hidden(storage, expected):
@@ -50,7 +57,6 @@ def test_password_is_hidden(storage, expected):
 @pytest.mark.parametrize(
     "storage",
     [
-        "postgresql://u@h:5432/d",
         "sqlite:///bruno_study.db",
         "sqlite:////w/a b.db?timeout=0",
         r"sqlite:///C:\a\b@c.db",
@@ -118,7 +124,7 @@ def test_error_of_the_database(capsys, text, explanation):
         capsys,
         side_effect=sqlite3.DatabaseError(text),
     )
-    assert message == f"{explanation}: sqlite+pysqlcipher://:***@/x.db"
+    assert message == f"{explanation}: sqlite+pysqlcipher:***"
 
 
 def test_visualize():
@@ -136,3 +142,51 @@ def test_visualize():
     assert f"from {HIDDEN_POSTGRESQL_URL}..." in output
     assert "Error loading study: stop" in output
     assert "SECRET" not in output
+
+
+def run_script(path, monkeypatch, *options) -> None:
+    """Run a script as python would, with the address that has a password."""
+    script = str(REPOSITORY / path)
+    monkeypatch.setattr("sys.argv", [script, "--storage", POSTGRESQL_URL, *options])
+    runpy.run_path(script, run_name="__main__")
+
+
+def test_plot_script_without_a_study(monkeypatch, capsys):
+    with (
+        patch("optuna.load_study", side_effect=KeyError) as load_study,
+        patch("optuna.study.get_all_study_summaries", return_value=[]) as summaries,
+        pytest.raises(SystemExit) as error,
+    ):
+        run_script("scripts/visualize_study.py", monkeypatch)
+    assert error.value.code == 1
+    assert load_study.call_args.kwargs["storage"] == POSTGRESQL_URL
+    summaries.assert_called_once_with(POSTGRESQL_URL)
+    output = capsys.readouterr()
+    assert "Loading study 'bruno_study'..." in output.out
+    assert "not found. Check --study and --storage." in output.out
+    assert "SECRET" not in output.out + output.err
+
+
+def test_plot_script_lists_studies(monkeypatch, capsys):
+    with patch("optuna.study.get_all_study_summaries", return_value=[]) as summaries:
+        run_script("scripts/visualize_study.py", monkeypatch, "--list")
+    summaries.assert_called_once_with(POSTGRESQL_URL)
+    output = capsys.readouterr()
+    assert "Studies:" in output.out
+    assert "SECRET" not in output.out + output.err
+
+
+def test_monitor_without_a_study(monkeypatch, capsys, caplog):
+    for name in ("gradio", "plotly", "plotly.graph_objects"):
+        monkeypatch.setitem(sys.modules, name, MagicMock())
+    caplog.set_level(logging.INFO)
+    with (
+        patch("optuna.load_study", side_effect=KeyError) as load_study,
+        patch("optuna.study.get_all_study_summaries", return_value=[]),
+    ):
+        run_script("examples/monitor_app.py", monkeypatch)
+    assert load_study.call_args.kwargs["storage"] == POSTGRESQL_URL
+    assert "Bruno Monitor - Starting..." in caplog.text
+    assert "Check --study and --storage" in caplog.text
+    output = capsys.readouterr()
+    assert "SECRET" not in caplog.text + output.out + output.err
