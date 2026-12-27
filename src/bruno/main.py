@@ -1693,7 +1693,8 @@ def run():
             print("[bold]Converting to GGUF format...[/]")
 
             try:
-                gguf_files = convert_and_quantize(save_directory, settings)
+                gguf_files, failed = convert_and_quantize(save_directory, settings)
+                finished = finished and not failed
 
                 # Upload GGUF files if requested
                 if settings.gguf_upload and settings.hf_upload:

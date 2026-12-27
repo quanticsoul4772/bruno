@@ -95,7 +95,7 @@ class Settings(BaseSettings):
 
     gguf_cleanup_f16: bool = Field(
         default=True,
-        description="Delete intermediate F16 GGUF file after quantization to save disk space.",
+        description="Delete intermediate F16 GGUF file after quantization to save disk space. It is kept if a file is missing or if F16 is in gguf_quantizations.",
     )
 
     gguf_imatrix: bool = Field(
