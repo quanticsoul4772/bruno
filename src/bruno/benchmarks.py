@@ -199,13 +199,40 @@ class GSM8KEvaluator:
 
     @staticmethod
     def _extract_number(text: str) -> float | None:
-        """Extract the last number, which is the final answer."""
-        # The 2 in "18 m^2" is not the answer.
-        text = re.sub(r"(?<=[\w)}])\^\{?\d+\}?", "", text)
+        """Extract the final answer: a number in a box, or else the last one."""
+        # The 2 in "18 m^2" and the 00 in "5:00 PM" are not the answer.
+        text = re.sub(r"(?<=[\w)}])\^(?:\{\d+\}?|\d+)|(?<=\d):00(?!\d)", "", text)
+        # "1 000" is one number, but "2 150-page books" has two. After a
+        # narrow or non-breaking space, three digits are part of the number.
+        text = re.sub(
+            r"(?<=\d)(?: (?=0\d\d(?!\d))|[\u00a0\u2009\u202f](?=\d{3}(?!\d)))", "", text
+        )
+        # The minus in "36-18" and "$36$-$18$" is not a sign, in "2-7=**-5**" it is.
+        marks = r"*_$`\\"
+        unit = rf"(?:[^\s\-]{{0,20}}[^\s\-=:;,/({{|>{marks}])?(?:\\,)?[{marks}]{{0,4}}"
+        text = re.sub(rf"(\d{unit})[-\u2212]", r"\1 ", text)
+        # "-$5" is "-5", but the dash in "Total-$18" and "$x$-$18$" is no sign.
+        text = re.sub(r"(?<![)}])(?<![\w)}%]\$)[-\u2212]\\?\$", "-", text)
+        text = text.replace("\u2212", "-")
         # "1,000", "1{,}000" and "1\,000" are the same number.
-        text = re.sub(r"\{,\}|\\?,", "", text)
-        numbers = re.findall(r"-?\d+(?:\.\d+)?", text)
-        return float(numbers[-1]) if numbers else None
+        text = re.sub(r"(?<=[\d\-])(?:\{,\}|\\?,)(?=\d)", "", text)
+        text = re.sub(r"(?<!\d)\\[dt]?frac\{(\d+)\}\{(\d+)\}", r"\1/\2", text)
+
+        # Other numbers can follow the box, which can also be cut off at the end.
+        braces = r"\{(?:[^{}]|\{[^{}]*(?:\}|\Z))*(?:\}|\Z)"
+        boxes = re.findall(rf"\\boxed\{{((?:[^{{}}]|{braces})*)(?:\}}|\Z)", text)
+        boxes = [box for box in boxes if re.search(r"\d", box)]
+        if boxes:
+            text = boxes[-1]
+
+        # The dash in "Total-18" is not a sign.
+        numbers = re.findall(
+            r"((?:(?<![^\W_])-)?\d+(?:\.\d+)?)(?:/(\d+(?:\.\d+)?))?", text
+        )
+        if not numbers:
+            return None
+        number, divisor = numbers[-1]
+        return float(number) / (float(divisor or 1) or 1)
 
 
 class BenchmarkSuite:
