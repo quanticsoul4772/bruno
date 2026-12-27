@@ -9,12 +9,16 @@ This module handles Optuna-based optimization:
 - Trial execution and scoring
 """
 
+import json
+import sqlite3
 from typing import Callable
 
 import optuna
 from optuna import Study
 from optuna.samplers import TPESampler
 from optuna.study import StudyDirection
+from rich.markup import escape
+from sqlalchemy.exc import DBAPIError
 
 from ..config import Settings
 from ..exceptions import ConfigurationError
@@ -76,6 +80,14 @@ CHANGEABLE_SETTINGS = {
     "warm_start_n_trials",
 }
 
+# What SQLite and its Python module say about a damaged database.
+DAMAGE_MESSAGES = (
+    "malformed",
+    "not a database",
+    "unsupported file format",
+    "Could not decode",
+)
+
 
 def create_study(settings: Settings) -> Study:
     """Create or load an Optuna study with persistent storage.
@@ -87,86 +99,115 @@ def create_study(settings: Settings) -> Study:
         Optuna Study object, ready for optimization
 
     Raises:
-        ConfigurationError: If study creation fails, or if the study holds trials
+        ConfigurationError: If the study cannot be opened, or if it holds trials
             from another version of bruno, of another model or with other settings
     """
-    study = _load_or_create_study(settings)
-    current = settings.model_dump(mode="json", exclude=CHANGEABLE_SETTINGS)
-    saved = study.user_attrs.get("settings")
+    try:
+        study = _load_or_create_study(settings)
+        current = settings.model_dump(mode="json", exclude=CHANGEABLE_SETTINGS)
+        saved = study.user_attrs.get("settings")
 
-    if any(t.state == optuna.trial.TrialState.COMPLETE for t in study.trials):
-        if study.user_attrs.get("scoring_version") != SCORING_VERSION or saved is None:
-            raise ConfigurationError(
-                f"Study '{settings.study_name}' in {settings.storage} has trials from "
-                "another version of bruno. They cannot be compared with new trials. "
-                "Set --study-name to a new name. The existing study is not changed."
-            )
-        changed = [
-            f"\n  {name}: {saved.get(name)} -> {value}"
-            for name, value in current.items()
-            if saved.get(name) != value
-        ]
-        if changed:
-            raise ConfigurationError(
-                f"Study '{settings.study_name}' in {settings.storage} has trials with "
-                f"other settings:{''.join(changed)}\n"
-                "They cannot be compared with new trials. Use the settings of the study, "
-                "or set --study-name to a new name. The existing study is not changed."
-            )
-    study.set_user_attr("scoring_version", SCORING_VERSION)
-    study.set_user_attr("settings", current)
-    # The monitor app reads the limit from here.
-    study.set_user_attr("max_kl_divergence", settings.max_kl_divergence)
-    return study
+        if any(t.state == optuna.trial.TrialState.COMPLETE for t in study.trials):
+            if (
+                study.user_attrs.get("scoring_version") != SCORING_VERSION
+                or saved is None
+            ):
+                raise ConfigurationError(
+                    f"Study '{settings.study_name}' in {settings.storage} has trials from "
+                    "another version of bruno. They cannot be compared with new trials. "
+                    "Set --study-name to a new name. The existing study is not changed."
+                )
+            changed = [
+                f"\n  {name}: {saved.get(name)} -> {value}"
+                for name, value in current.items()
+                if saved.get(name) != value
+            ]
+            if changed:
+                raise ConfigurationError(
+                    f"Study '{settings.study_name}' in {settings.storage} has trials with "
+                    f"other settings:{''.join(changed)}\n"
+                    "They cannot be compared with new trials. Use the settings of the study, "
+                    "or set --study-name to a new name. The existing study is not changed."
+                )
+        study.set_user_attr("scoring_version", SCORING_VERSION)
+        study.set_user_attr("settings", current)
+        # The monitor app reads the limit from here.
+        study.set_user_attr("max_kl_divergence", settings.max_kl_divergence)
+        return study
+    except ConfigurationError:
+        raise
+    except Exception as e:
+        raise _explain_study_error(e, settings) from e
+
+
+def _get_database_error(error: BaseException) -> BaseException:
+    """Return the error of the database itself.
+
+    SQLAlchemy wraps it, and Optuna sometimes wraps that again. These outer errors
+    can blame something else, such as invalid data if the database is locked. They
+    also contain SQL and the name of the study. Other errors are kept, because they
+    can say more than their cause, such as Optuna's about a missing driver.
+    """
+    while (
+        isinstance(error, (optuna.exceptions.StorageInternalError, DBAPIError))
+        and error.__cause__ is not None
+    ):
+        error = error.__cause__
+    return error
+
+
+def _explain_study_error(error: Exception, settings: Settings) -> ConfigurationError:
+    """Print what is wrong with the study database, and return the error to raise."""
+    cause = _get_database_error(error)
+    # Other errors can repeat the storage address, which can contain any word.
+    reason = str(cause) if isinstance(cause, sqlite3.Error) else ""
+
+    if "is locked" in reason:
+        print("[red]Study database is locked by another process[/]")
+        print("[yellow]Solutions:[/]")
+        print("  1. Wait until the other process has finished, or stop it")
+        print("  2. Set --storage to another file, which starts a new study")
+        return ConfigurationError(
+            f"Study database is locked by another process: {settings.storage}"
+        )
+
+    if "disk is full" in reason or (isinstance(cause, OSError) and is_disk_full(cause)):
+        print("[red]Insufficient Disk Space[/]")
+        print("[yellow]Free up disk space and try again[/]")
+        return ConfigurationError(
+            f"Insufficient disk space for study database: {settings.storage}"
+        )
+
+    # Drivers of other databases can raise decoding errors for other reasons.
+    undecodable = isinstance(cause, (UnicodeDecodeError, json.JSONDecodeError)) and (
+        settings.storage or ""
+    ).startswith("sqlite")
+    # Python 3.10 raises an error without a text if SQLite's message can't be decoded.
+    textless = isinstance(cause, sqlite3.DatabaseError) and not reason
+    if undecodable or textless or any(message in reason for message in DAMAGE_MESSAGES):
+        damage = str(cause) or "it contains text that can't be decoded"
+        print(f"[red]Study database is damaged: {escape(damage)}[/]")
+        print("[yellow]Set --storage to another file, which starts a new study[/]")
+        return ConfigurationError(f"Study database is damaged: {settings.storage}")
+
+    print(f"[red]Failed to open the study: {escape(str(cause))}[/]")
+    print("[yellow]Check storage path and permissions[/]")
+    return ConfigurationError(f"Failed to open the study: {cause}")
 
 
 def _load_or_create_study(settings: Settings) -> Study:
     """Open the study in the configured storage, creating it if needed."""
-    try:
-        study = optuna.create_study(
-            study_name=settings.study_name,
-            storage=settings.storage,
-            load_if_exists=True,
-            sampler=TPESampler(
-                n_startup_trials=settings.n_startup_trials,
-                n_ei_candidates=128,
-                multivariate=True,
-            ),
-            directions=[StudyDirection.MINIMIZE, StudyDirection.MINIMIZE],
-        )
-        return study
-
-    except OSError as e:
-        error_str = str(e).lower()
-        if "database is locked" in error_str or "locked" in error_str:
-            print("[red]Database is locked. Another process may be using it.[/]")
-            print("[yellow]Solutions:[/]")
-            print("  1. Wait for other process to finish")
-            print("  2. Kill other heretic processes")
-            print(
-                f"  3. If stuck, delete: {settings.storage.replace('sqlite:///', '')}"
-            )
-            raise ConfigurationError(
-                "Optuna database is locked. Another process may be using it."
-            ) from e
-        elif is_disk_full(e):
-            print("[red]Insufficient Disk Space[/]")
-            print("[yellow]Free up disk space and try again[/]")
-            raise ConfigurationError(
-                f"Insufficient disk space for Optuna database: {settings.storage}"
-            ) from e
-        elif "corrupt" in error_str:
-            print(f"[red]Database may be corrupted: {e}[/]")
-            print("[yellow]Backup and delete the .db file to start fresh.[/]")
-            raise ConfigurationError(
-                f"Optuna database corrupted: {settings.storage}"
-            ) from e
-        raise
-
-    except Exception as e:
-        print(f"[red]Failed to create Optuna study: {e}[/]")
-        print("[yellow]Check storage path and permissions[/]")
-        raise ConfigurationError(f"Failed to create Optuna study: {e}") from e
+    return optuna.create_study(
+        study_name=settings.study_name,
+        storage=settings.storage,
+        load_if_exists=True,
+        sampler=TPESampler(
+            n_startup_trials=settings.n_startup_trials,
+            n_ei_candidates=128,
+            multivariate=True,
+        ),
+        directions=[StudyDirection.MINIMIZE, StudyDirection.MINIMIZE],
+    )
 
 
 def enqueue_warm_start_trials(
