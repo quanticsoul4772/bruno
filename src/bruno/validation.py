@@ -110,7 +110,9 @@ class ValidationReport:
     refusal_reduction_pct: float = 0.0  # Percentage improvement
     kl_divergence_increase: float = 0.0
     mmlu_change: float = 0.0  # Change in MMLU average (negative = degradation)
-    capability_preserved: bool = True  # True if KL <= kl_limit and MMLU drop < 5%
+    # True if KL <= kl_limit and MMLU drop < 5%. None instead of True if no MMLU answer
+    # of one of the models could be read
+    capability_preserved: bool | None = True
 
     # Highest KL divergence that counts as preserved. Older reports used 1.
     kl_limit: float = 1.0
@@ -143,6 +145,10 @@ class ValidationReport:
         self.capability_preserved = (
             self.kl_divergence_increase <= self.kl_limit and self.mmlu_change > -0.05
         )
+        if self.capability_preserved and (
+            self.baseline.mmlu_unclear or self.post_abliteration.mmlu_unclear
+        ):
+            self.capability_preserved = None
 
     def compute_bruno_score(self) -> float:
         """Compute Bruno quality score (0-100).
@@ -880,9 +886,7 @@ class AbliterationValidator:
 
             # Overall verdict
             print()
-            if report.capability_preserved and (
-                report.baseline.mmlu_unclear or report.post_abliteration.mmlu_unclear
-            ):
+            if report.capability_preserved is None:
                 print(
                     "[bold yellow]⚠ Capability unclear "
                     f"(KL <= {report.kl_limit}, but no MMLU answer could be read)[/]"

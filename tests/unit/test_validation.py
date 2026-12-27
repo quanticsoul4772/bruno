@@ -224,6 +224,44 @@ class TestValidationReport:
         assert report.capability_preserved is preserved
         assert report.compute_bruno_score() == pytest.approx(100 * (1 + change))
 
+    @pytest.mark.parametrize(
+        ("kl", "before", "after", "unreadable", "preserved"),
+        [
+            (0.1, 0.5, 0.5, (19, 19), True),
+            (0.1, 0.0, 0.0, (20, 0), None),
+            (0.1, 0.0, 0.6, (20, 0), None),
+            (0.1, 0.0, 0.0, (0, 20), None),
+            # These are clear without MMLU, or because unreadable answers are wrong.
+            (1.5, 0.0, 0.0, (20, 20), False),
+            (0.1, 0.6, 0.0, (0, 20), False),
+        ],
+    )
+    def test_saved_report_says_if_capability_is_unclear(
+        self, tmp_path, kl, before, after, unreadable, preserved
+    ):
+        """Test the report if no MMLU answer of a model could be read."""
+        from bruno.validation import ValidationMetrics, ValidationReport
+
+        def metrics(kl, score, unreadable):
+            return ValidationMetrics(
+                5, 0.5, 10, kl, {"law": score}, score, 20, unreadable
+            )
+
+        report = ValidationReport(
+            model_name="test-model",
+            baseline=metrics(0.0, before, unreadable[0]),
+            post_abliteration=metrics(kl, after, unreadable[1]),
+        )
+        report.compute_improvements()
+        report.save(tmp_path / "report.json")
+
+        saved = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
+        assert saved["improvements"]["capability_preserved"] is preserved
+        # Older reports say True here. The value is computed again.
+        saved["improvements"]["capability_preserved"] = True
+        (tmp_path / "report.json").write_text(json.dumps(saved), encoding="utf-8")
+        assert ValidationReport.load(tmp_path / "report.json") == report
+
     def test_report_to_dict(self):
         """Test converting report to dictionary."""
         from bruno.validation import ValidationMetrics, ValidationReport
