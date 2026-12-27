@@ -31,6 +31,8 @@ FULL = "Insufficient Disk Space"
 DAMAGED = "Study database is damaged"
 OTHER = "Failed to open the study"
 
+UNDECODABLE = "it contains text that can't be decoded"
+
 POSTGRESQL_URL = "postgresql://u:secret@h/d"
 
 
@@ -138,7 +140,9 @@ def check_damaged(output, message, reason, storage):
             lambda content: content.replace(
                 b"tablealembic_version", b"table\xfflembic_version"
             ),
-            "'utf-8' codec can't decode byte 0xff in position 27: invalid start byte",
+            "'utf-8' codec can't decode byte 0xff in position 27: invalid start byte"
+            if sys.version_info >= (3, 11)
+            else UNDECODABLE,
         ),
         (
             lambda content: content[:47] + b"\x7f" + content[48:],
@@ -242,6 +246,17 @@ def test_only_errors_of_the_database_are_searched(tmp_path, capsys, text):
     check_other(
         *fail_to_open(storage, capsys), f"could not convert string to float: '{text}'"
     )
+
+
+def test_damaged_without_a_text(database, capsys):
+    """Python 3.10 raises this error if SQLite's message can't be decoded."""
+    storage = storage_url(database)
+    with patch(
+        "bruno.phases.optimization.optuna.create_study",
+        side_effect=sqlite3.DatabaseError(),
+    ):
+        output, message = fail_to_open(storage, capsys)
+    check_damaged(output, message, UNDECODABLE, storage)
 
 
 def test_markup_in_a_damaged_database(database, capsys):

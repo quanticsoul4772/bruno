@@ -182,8 +182,11 @@ def _explain_study_error(error: Exception, settings: Settings) -> ConfigurationE
     undecodable = isinstance(cause, (UnicodeDecodeError, json.JSONDecodeError)) and (
         settings.storage or ""
     ).startswith("sqlite")
-    if undecodable or any(message in reason for message in DAMAGE_MESSAGES):
-        print(f"[red]Study database is damaged: {escape(str(cause))}[/]")
+    # Python 3.10 raises an error without a text if SQLite's message can't be decoded.
+    textless = isinstance(cause, sqlite3.DatabaseError) and not reason
+    if undecodable or textless or any(message in reason for message in DAMAGE_MESSAGES):
+        damage = str(cause) or "it contains text that can't be decoded"
+        print(f"[red]Study database is damaged: {escape(damage)}[/]")
         print("[yellow]Set --storage to another file, which starts a new study[/]")
         return ConfigurationError(f"Study database is damaged: {settings.storage}")
 
