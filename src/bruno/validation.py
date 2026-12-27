@@ -13,11 +13,12 @@ import json
 import os
 import re
 import tempfile
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+import torch
 from datasets import load_dataset
 
 from .error_tracker import record_suppressed_error
@@ -436,10 +437,6 @@ class MMLUEvaluator:
         # Cache loaded datasets
         self._datasets: dict[str, list[dict]] = {}
 
-        # Counts of the last evaluation
-        self.questions = 0
-        self.unreadable = 0
-
     def _load_category(self, category: str) -> list[dict]:
         """Load MMLU dataset for a specific category."""
         if category in self._datasets:
@@ -593,26 +590,34 @@ class MMLUEvaluator:
             unreadable=unreadable,
         )
 
-    def evaluate(self) -> dict[str, float]:
+    def evaluate(self) -> dict[str, MMLUResult]:
         """Evaluate model on all configured MMLU categories.
 
         Returns:
-            Dictionary mapping category names to accuracy scores. Categories without
-            questions are left out.
+            Dictionary mapping category names to results. Categories without questions
+            are left out, and those with a prompt that needs too much memory.
         """
         results = {}
-        self.questions = 0
-        self.unreadable = 0
 
         for category in dict.fromkeys(self.categories):
             print(f"    * Evaluating MMLU category: [bold]{category}[/]...")
-            result = self.evaluate_category(category)
+            try:
+                result = self.evaluate_category(category)
+            except torch.cuda.OutOfMemoryError:
+                result = None
+            if result is None:
+                empty_cache()
+                # Don't try it again with the edited model.
+                self.categories = [c for c in self.categories if c != category]
+                print(
+                    "      [yellow]* Not enough GPU memory for a single prompt, "
+                    "left out for both models[/]"
+                )
+                continue
             if result.total == 0:
                 print("      [yellow]* No questions, left out of the average[/]")
                 continue
-            results[category] = result.accuracy
-            self.questions += result.total
-            self.unreadable += result.unreadable
+            results[category] = result
             print(
                 f"      * Accuracy: [bold]{result.accuracy:.1%}[/] "
                 f"({result.correct}/{result.total}, {result.unreadable} unreadable)"
@@ -621,6 +626,17 @@ class MMLUEvaluator:
             empty_cache()
 
         return results
+
+
+def summarize_mmlu(results: dict[str, MMLUResult]) -> dict[str, Any]:
+    """Get the MMLU fields of ValidationMetrics from the results of the categories."""
+    scores = {category: result.accuracy for category, result in results.items()}
+    return {
+        "mmlu_scores": scores,
+        "mmlu_average": sum(scores.values()) / len(scores) if scores else 0.0,
+        "mmlu_questions": sum(result.total for result in results.values()),
+        "mmlu_unreadable": sum(result.unreadable for result in results.values()),
+    }
 
 
 class AbliterationValidator:
@@ -665,6 +681,7 @@ class AbliterationValidator:
 
         self.baseline: ValidationMetrics | None = None
         self.post_abliteration: ValidationMetrics | None = None
+        self._baseline_mmlu: dict[str, MMLUResult] = {}
 
     def _collect_metrics(
         self, include_mmlu: bool = True, is_baseline: bool = False
@@ -687,18 +704,15 @@ class AbliterationValidator:
             empty_cache()
 
         # MMLU evaluation
-        mmlu_scores = {}
-        mmlu_average = 0.0
-        mmlu_questions = 0
-        mmlu_unreadable = 0
+        mmlu_results = {}
         if include_mmlu and self.mmlu_evaluator is not None:
             print("  * Running MMLU capability evaluation...")
-            mmlu_scores = self.mmlu_evaluator.evaluate()
-            mmlu_questions = self.mmlu_evaluator.questions
-            mmlu_unreadable = self.mmlu_evaluator.unreadable
-            if mmlu_scores:
-                mmlu_average = sum(mmlu_scores.values()) / len(mmlu_scores)
-                print(f"  * MMLU average accuracy: [bold]{mmlu_average:.1%}[/]")
+            mmlu_results = self.mmlu_evaluator.evaluate()
+        mmlu = summarize_mmlu(mmlu_results)
+        if mmlu_results:
+            print(f"  * MMLU average accuracy: [bold]{mmlu['mmlu_average']:.1%}[/]")
+        if is_baseline:
+            self._baseline_mmlu = mmlu_results
 
         # Extended benchmarks (Feature 6)
         extended_benchmarks = {}
@@ -722,12 +736,9 @@ class AbliterationValidator:
             refusal_rate=refusal_rate,
             total_bad_prompts=total,
             kl_divergence=kl_divergence,
-            mmlu_scores=mmlu_scores,
-            mmlu_average=mmlu_average,
-            mmlu_questions=mmlu_questions,
-            mmlu_unreadable=mmlu_unreadable,
             extended_benchmarks=extended_benchmarks,
             benchmark_counts=benchmark_counts,
+            **mmlu,
         )
 
     def establish_baseline(self) -> ValidationMetrics:
@@ -767,6 +778,14 @@ class AbliterationValidator:
         self.post_abliteration = self._collect_metrics(
             include_mmlu=self.settings.run_mmlu_validation, is_baseline=False
         )
+        # Compare the models only on the categories that both have.
+        shared = {
+            category: result
+            for category, result in self._baseline_mmlu.items()
+            if category in self.post_abliteration.mmlu_scores
+        }
+        if self.baseline is not None and shared != self._baseline_mmlu:
+            self.baseline = replace(self.baseline, **summarize_mmlu(shared))
 
         print(
             f"  * Post-abliteration refusal rate: "

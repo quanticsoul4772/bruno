@@ -6,10 +6,12 @@
 import json
 import tempfile
 import time
+import weakref
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+import torch
 
 
 class TestValidationMetrics:
@@ -683,6 +685,113 @@ class TestMMLUEvaluator:
         assert saved["post_abliteration"]["mmlu_unreadable"] == 6
         with patch("bruno.validation.print"):
             assert ValidationReport.load(tmp_path / "report.json") == report
+
+    @pytest.mark.parametrize(
+        ("before", "after", "shared", "averages", "unreadable"),
+        [
+            # An answer is right with B, wrong with A, and unreadable with "?".
+            (["B", None, "B"], ["A", "B"], ["law", "biology"], (1.0, 0.5), (0, 0)),
+            (["B", "?", "B"], ["A", None, "B"], ["law", "biology"], (1.0, 0.5), (0, 0)),
+            (
+                ["B", "?", "?"],
+                [None, "B", "?"],
+                ["physics", "biology"],
+                (0, 0.5),
+                (2, 1),
+            ),
+            (["?", None, None], [None], [], (0, 0), (0, 0)),
+        ],
+    )
+    def test_category_is_left_out_if_a_single_prompt_does_not_fit(
+        self, before, after, shared, averages, unreadable, capsys
+    ):
+        """Test that the run goes on, and that only shared categories are compared."""
+        from bruno.config import Settings
+        from bruno.validation import AbliterationValidator
+
+        item = {"question": "Q", "choices": ["a", "b", "c", "d"], "answer": 1}
+        settings = Settings(
+            model="test-model",
+            mmlu_categories=["law", "physics", "biology"],
+            mmlu_few_shot=1,
+        )
+        model = MagicMock()
+        model.get_responses_with_retry.side_effect = [
+            [answer] if answer else torch.cuda.OutOfMemoryError()
+            for answer in before + after
+        ]
+        refusals = MagicMock(bad_prompts=["p"])
+        refusals.count_refusals.side_effect = [1, 0]
+        refusals._compute_kl_divergence.return_value = 0.1
+        validator = AbliterationValidator(settings, model, refusals)
+
+        with patch("bruno.validation.load_dataset", return_value=[item, item]):
+            baseline = validator.establish_baseline()
+            baseline.extended_benchmarks = {"GSM8K": 0.5}
+            validator.measure_post_abliteration()
+        validator.print_summary()
+
+        report = validator.get_report()
+        assert report.baseline.extended_benchmarks == {"GSM8K": 0.5}
+        assert report.baseline.timestamp == baseline.timestamp
+        output = " ".join(capsys.readouterr().out.split())
+        for metrics, average, count in zip(
+            (report.baseline, report.post_abliteration), averages, unreadable
+        ):
+            assert list(metrics.mmlu_scores) == shared
+            assert metrics.mmlu_average == average
+            assert (metrics.mmlu_questions, metrics.mmlu_unreadable) == (
+                len(shared),
+                count,
+            )
+        assert report.mmlu_change == averages[1] - averages[0]
+        assert output.count("memory for a single prompt, left out for both") == (
+            before + after
+        ).count(None)
+        assert "No questions" not in output
+        assert ("MMLU not measured" in output) is (not shared)
+        assert ("no MMLU answer could be read" in output) is (unreadable == (2, 1))
+
+    def test_memory_of_the_failed_prompt_is_freed(self):
+        """Test that the cache is emptied when nothing holds the memory anymore."""
+        from bruno.validation import MMLUEvaluator
+
+        item = {"question": "Q", "choices": ["a", "b", "c", "d"], "answer": 1}
+        held = []
+
+        def fail(prompts, max_tokens):
+            tensor = torch.zeros(1)
+            held.append(weakref.ref(tensor))
+            raise torch.cuda.OutOfMemoryError()
+
+        model = MagicMock()
+        model.get_responses_with_retry.side_effect = fail
+        evaluator = MMLUEvaluator(model, categories=["law"], n_few_shot=1)
+        freed = []
+        with (
+            patch("bruno.validation.load_dataset", return_value=[item, item]),
+            patch(
+                "bruno.validation.empty_cache",
+                side_effect=lambda: freed.append(held[0]() is None),
+            ),
+        ):
+            assert evaluator.evaluate() == {}
+        assert freed == [True]
+
+    @pytest.mark.parametrize(
+        "error", [RuntimeError("shape mismatch"), KeyboardInterrupt()]
+    )
+    def test_other_errors_in_mmlu_are_raised(self, error):
+        """Test that only short memory leaves a category out."""
+        from bruno.validation import MMLUEvaluator
+
+        item = {"question": "Q", "choices": ["a", "b", "c", "d"], "answer": 1}
+        model = MagicMock()
+        model.get_responses_with_retry.side_effect = error
+        evaluator = MMLUEvaluator(model, categories=["law"], n_few_shot=1)
+        with patch("bruno.validation.load_dataset", return_value=[item, item]):
+            with pytest.raises(type(error)):
+                evaluator.evaluate()
 
     @pytest.mark.parametrize(
         ("before", "after", "unreadable", "verdict"),
