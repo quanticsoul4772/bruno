@@ -255,8 +255,8 @@ class TestModelGetLayerMatrices:
 
         # Create mock layer with standard dense architecture
         mock_layer = MagicMock()
-        mock_layer.self_attn.o_proj.weight = torch.randn(4096, 4096)
-        mock_layer.mlp.down_proj.weight = torch.randn(4096, 14336)
+        mock_layer.self_attn.o_proj.weight = torch.randn(64, 64)
+        mock_layer.mlp.down_proj.weight = torch.randn(64, 224)
 
         # Mock get_layers to return our test layer
         mock_model = MagicMock()
@@ -278,7 +278,7 @@ class TestModelGetLayerMatrices:
 
         # Create mock layer with MoE architecture (Qwen3 style)
         mock_layer = MagicMock()
-        mock_layer.self_attn.o_proj.weight = torch.randn(4096, 4096)
+        mock_layer.self_attn.o_proj.weight = torch.randn(64, 64)
 
         # Remove standard mlp.down_proj to force MoE path
         del mock_layer.mlp.down_proj
@@ -286,7 +286,7 @@ class TestModelGetLayerMatrices:
         # Add MoE experts
         mock_experts = [MagicMock() for _ in range(8)]
         for expert in mock_experts:
-            expert.down_proj.weight = torch.randn(4096, 14336)
+            expert.down_proj.weight = torch.randn(64, 224)
         mock_layer.mlp.experts = mock_experts
 
         mock_model = MagicMock()
