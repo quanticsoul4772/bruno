@@ -297,10 +297,55 @@ class TestCommandLineArguments:
 
         monkeypatch.setattr("sys.argv", ["bruno", *command, *args])
         with patch("bruno.main.log_effective_settings", side_effect=KeyboardInterrupt):
-            try:
+            with pytest.raises(SystemExit) as error:
                 cli(standalone_mode=False)
-            except SystemExit as error:
-                assert error.code == 1
+        assert error.value.code == 1
         assert "model: String should have at least 1 character" in (
             capsys.readouterr().out
         )
+
+    @pytest.mark.parametrize("command", [[], ["show-config"]])
+    @pytest.mark.parametrize(
+        ("args", "message"),
+        [
+            (
+                ["--mpoa-min-scale=2", "--mpoa-max-scale=1"],
+                "errors: Value error, mpoa_max_scale (1.0) must be >= "
+                "mpoa_min_scale (2.0)",
+            ),
+            (
+                ["--ensemble-weight-probe=0.5", "--ensemble-weight-pca=0.25"],
+                "errors: Value error, ensemble_weight_probe (0.5) + "
+                "ensemble_weight_pca (0.25) = 0.75",
+            ),
+            (
+                [
+                    "--layer-range-profiles",
+                    '[{"range_start": 0.5, "range_end": 0.25, "weight_multiplier": 1}]',
+                ],
+                "errors: Value error, layer_range_profiles[0].range_start (0.5) "
+                "must be less",
+            ),
+            (
+                ["--n-trials=0"],
+                "errors: n_trials: Value error, n_trials must be greater than 0",
+            ),
+            (
+                ["--batch-size=-1", "--n-trials=0"],
+                "(0 = auto-detect) n_trials: Value error, "
+                "n_trials must be greater than 0",
+            ),
+        ],
+    )
+    def test_clashing_settings_are_named(
+        self, monkeypatch, capsys, command, args, message
+    ):
+        """A check over several settings has no name, so only its message is shown."""
+        from bruno.cli import cli
+
+        monkeypatch.setattr("sys.argv", ["bruno", *command, "--model=org/tiny", *args])
+        with patch("bruno.main.log_effective_settings", side_effect=KeyboardInterrupt):
+            with pytest.raises(SystemExit) as error:
+                cli(standalone_mode=False)
+        assert error.value.code == 1
+        assert message in " ".join(capsys.readouterr().out.split())

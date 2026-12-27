@@ -146,8 +146,10 @@ def run():
     except ValidationError as error:
         print(f"[red]Configuration contains [bold]{error.error_count()}[/] errors:[/]")
 
-        for error in error.errors():
-            print(f"[bold]{error['loc'][0]}[/]: [yellow]{error['msg']}[/]")
+        for err in error.errors():
+            # Some errors have no location. Their message names the settings.
+            name = f"[bold]{err['loc'][0]}[/]: " if err["loc"] else ""
+            print(f"{name}[yellow]{err['msg']}[/]")
 
         print()
         print(
