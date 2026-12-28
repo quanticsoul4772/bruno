@@ -967,10 +967,11 @@ class Model:
                 f"Network error downloading tokenizer for '{settings.model}'. "
                 f"Check internet connection."
             ) from error
-        except OSError as error:
-            # Transformers turns the errors above into this one, with an explanation.
+        except Exception as error:
+            # Transformers raises many kinds of errors, also for the cases above.
             raise ModelLoadError(
-                f"Cannot load the tokenizer of '{settings.model}': {error}"
+                f"Cannot load the tokenizer of '{settings.model}': "
+                f"{type(error).__name__}: {error}"
             ) from error
 
         # Fallback for tokenizers that don't declare a special pad token.
@@ -1467,11 +1468,19 @@ class Model:
 
         Args:
             name: Model ID or path
+
+        Raises:
+            ModelLoadError: If the model cannot be loaded
         """
         self.settings.model = name
         # The cache holds the weights of the first model.
         self.layer_weights_cache = None
-        self.reload_model()
+        try:
+            self.reload_model()
+        except Exception as error:
+            raise ModelLoadError(
+                f"Cannot load the model '{name}': {type(error).__name__}: {error}"
+            ) from error
 
     def _restore_gate_weights(
         self, layer_idx: int, cached_layer: dict[str, list[Tensor]]

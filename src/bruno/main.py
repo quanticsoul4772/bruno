@@ -1999,6 +1999,17 @@ def run():
                 print("[yellow]You can try again or select a different action[/]")
 
 
+def get_causes(error: BaseException) -> list[BaseException]:
+    """Return the errors that led to this one, the direct cause first."""
+    causes: list[BaseException] = []
+    cause = error.__cause__ or error.__context__
+    # An error can be its own cause.
+    while cause is not None and cause not in causes:
+        causes.append(cause)
+        cause = cause.__cause__ or cause.__context__
+    return causes
+
+
 def main():
     # Install Rich traceback handler.
     install()
@@ -2072,24 +2083,22 @@ def main():
     except BaseException as error:
         # Transformers appears to handle KeyboardInterrupt (or BaseException)
         # internally in some places, which can re-raise a different error in the handler,
-        # masking the root cause. We therefore check both the error itself and its context.
-        if isinstance(error, KeyboardInterrupt) or isinstance(
-            error.__context__, KeyboardInterrupt
-        ):
+        # masking the root cause. We therefore check both the error itself and its causes.
+        causes = get_causes(error)
+        if any(isinstance(e, KeyboardInterrupt) for e in [error, *causes]):
             print()
             print("[red]Shutting down...[/]")
         elif isinstance(error, HereticError):
             # The message explains the error. A traceback would only hide it.
             print()
-            print(f"[red]Error: {escape(str(error))}[/]")
-            cause = error.__cause__
-            # create_study() puts the useful part of the cause in its message.
-            if (
-                cause is not None
-                and not isinstance(error, ConfigurationError)
-                and str(cause) not in str(error)
-            ):
-                print(f"[dim]{type(cause).__name__}: {escape(str(cause))}[/]")
+            message = str(error)
+            print(f"[red]Error: {escape(message)}[/]")
+            # create_study() puts the useful part of the causes in its message.
+            if not isinstance(error, ConfigurationError):
+                for cause in causes:
+                    if str(cause) not in message:
+                        message += str(cause)
+                        print(f"[dim]{type(cause).__name__}: {escape(str(cause))}[/]")
             sys.exit(1)
         else:
             raise
@@ -2098,4 +2107,4 @@ def main():
         if error_tracker.count() > 0:
             print()
             print("[dim]" + "=" * 50 + "[/dim]")
-            print(f"[dim]{error_tracker.get_summary()}[/dim]")
+            print(f"[dim]{escape(error_tracker.get_summary())}[/dim]")

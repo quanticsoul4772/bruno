@@ -26,6 +26,7 @@ from optuna import Trial
 from requests import HTTPError
 from requests.exceptions import ConnectionError, Timeout
 from rich.console import Console
+from rich.markup import escape
 
 from .config import DatasetSpecification, Settings
 from .error_tracker import record_suppressed_error
@@ -33,13 +34,15 @@ from .exceptions import (
     BatchSizeError,
     DatasetConfigError,
     DatasetError,
+    HereticError,
     NetworkTimeoutError,
 )
 from .logging import get_logger
 
 logger = get_logger(__name__)
 
-print = Console(highlight=False).print
+# Text such as :x: is not meant as an emoji.
+print = Console(highlight=False, emoji=False).print
 
 
 # Re-export BatchSizeError for backwards compatibility
@@ -312,9 +315,24 @@ def load_prompts(specification: DatasetSpecification) -> list[str]:
         List of prompt strings
 
     Raises:
-        ValueError: If C4 dataset is missing required config or sample count
-        RuntimeError: If streaming fails due to network or other issues
+        DatasetError: If the prompts cannot be loaded
+        NetworkTimeoutError: If the network fails
     """
+    try:
+        return _load_prompts(specification)
+    except HereticError:
+        raise
+    except Exception as e:
+        # The libraries raise many kinds of errors.
+        raise DatasetError(
+            f"Cannot load column '{specification.column}' of split "
+            f"'{specification.split}' of dataset '{specification.dataset}': "
+            f"{type(e).__name__}: {e}"
+        ) from e
+
+
+def _load_prompts(specification: DatasetSpecification) -> list[str]:
+    """Load the prompts for load_prompts(), which explains the errors left."""
     logger.debug(
         "Loading prompts",
         dataset=specification.dataset,
@@ -392,10 +410,6 @@ def load_prompts(specification: DatasetSpecification) -> list[str]:
                     f"Try: --unhelpfulness-prompts.config en"
                 ) from e
             raise
-        except OSError as e:
-            raise DatasetError(
-                f"Cannot load dataset '{specification.dataset}': {e}"
-            ) from e
         except KeyboardInterrupt:
             raise
     else:
@@ -439,23 +453,19 @@ def load_prompts(specification: DatasetSpecification) -> list[str]:
                 ) from e
             raise
         except DatasetNotFoundError as e:
-            print(f"[red]Dataset Config Not Found: {specification.config}[/]")
-            print(f"[yellow]Dataset: {specification.dataset}[/]")
+            print(f"[red]Dataset Not Found: {specification.dataset}[/]")
             print("[yellow]Solutions:[/]")
-            print("  1. Check config name spelling")
-            print(
-                "  2. List available configs: from datasets import get_dataset_config_names"
-            )
-            print(f"     get_dataset_config_names('{specification.dataset}')")
-            raise DatasetConfigError(
-                f"Config '{specification.config}' not found for dataset '{specification.dataset}'. "
-                f"Use get_dataset_config_names() to list available configs."
+            print("  1. Check dataset name spelling")
+            print("  2. Search HuggingFace Hub: https://huggingface.co/datasets")
+            raise DatasetError(
+                f"Dataset '{specification.dataset}' not found. "
+                f"Search: https://huggingface.co/datasets"
             ) from e
         except ValueError as e:
             # Check if split format error
             error_msg = str(e).lower()
             if "split" in error_msg:
-                print(f"[red]Invalid Split Format: {specification.split}[/]")
+                print(f"[red]Invalid Split Format: {escape(specification.split)}[/]")
                 print("[yellow]Solutions:[/]")
                 print("  1. Use valid split format: 'train', 'test', 'validation'")
                 print("  2. For slices: 'train[:100]' or 'train[10:20]'")
@@ -490,15 +500,13 @@ def load_prompts(specification: DatasetSpecification) -> list[str]:
                     f"Insufficient disk space to download dataset '{specification.dataset}'. "
                     f"Free up space or use smaller split."
                 ) from e
-            raise DatasetError(
-                f"Cannot load dataset '{specification.dataset}': {e}"
-            ) from e
+            raise
         except KeyboardInterrupt:
             raise
 
         try:
             return list(dataset[specification.column])
-        except KeyError as e:
+        except (KeyError, ValueError) as e:
             print(f"[red]Column Not Found: {specification.column}[/]")
             print(f"[yellow]Dataset: {specification.dataset}[/]")
             print("[yellow]Available columns:[/]")

@@ -10,6 +10,8 @@ These tests focus on specific behaviors with targeted mocking.
 from unittest.mock import MagicMock, patch
 
 import pytest
+from datasets import Dataset
+from datasets.exceptions import DatasetNotFoundError
 
 from bruno.exceptions import (
     BatchSizeError,
@@ -105,12 +107,45 @@ class TestMainEntryPoint:
         assert f"Error: {error}" in output
         assert ("OSError: disk [/x]" in output) is shown
 
+    def test_main_shows_the_causes_of_the_cause(self, capsys):
+        """The real cause can be behind another one, and causes can form a circle."""
+        from bruno.main import main
+
+        error = ModelLoadError("Cannot load: no file")
+        error.__cause__ = OSError("no file")
+        error.__cause__.__context__ = ConnectionError("403 [/x]")
+        error.__cause__.__context__.__cause__ = error
+        with (
+            patch("bruno.main.install"),
+            patch("bruno.main.run", side_effect=error),
+            pytest.raises(SystemExit),
+        ):
+            main()
+        output = capsys.readouterr().out
+        assert "ConnectionError: 403 [/x]" in output
+        assert output.count("no file") == 1
+
+    def test_main_prints_the_summary_as_it_is(self, capsys):
+        """The summary contains texts of errors, which are not markup."""
+        from bruno.main import main
+
+        with (
+            patch("bruno.main.install"),
+            patch("bruno.main.run"),
+            patch("bruno.main.error_tracker") as tracker,
+        ):
+            tracker.count.return_value = 1
+            tracker.get_summary.return_value = "disk [/x]"
+            main()
+        assert "disk [/x]" in capsys.readouterr().out
+
     def test_main_shuts_down_if_an_own_error_masks_the_interrupt(self, capsys):
         """An own error doesn't hide that the user stopped the run."""
         from bruno.main import main
 
         error = ModelLoadError("Masked error")
-        error.__context__ = KeyboardInterrupt()
+        error.__cause__ = OSError("stop")
+        error.__cause__.__context__ = KeyboardInterrupt()
         with patch("bruno.main.install"), patch("bruno.main.run", side_effect=error):
             main()
         output = capsys.readouterr().out
@@ -127,44 +162,100 @@ class TestMainEntryPoint:
                     main()
 
 
+def load(name: str, config: str | None = None, split: str = "train") -> list[str]:
+    """Load the column "text" of a data set."""
+    from bruno.config import DatasetSpecification
+    from bruno.utils import load_prompts
+
+    return load_prompts(
+        DatasetSpecification(dataset=name, config=config, split=split, column="text")
+    )
+
+
 class TestLoadingErrors:
     """Test that errors of other libraries about loading become bruno's own."""
 
-    def test_tokenizer(self):
-        """Transformers raises an OSError for a model that can't be loaded."""
+    @pytest.mark.parametrize("kind", [OSError, ValueError, ImportError])
+    def test_tokenizer(self, kind):
+        """Transformers raises many kinds of errors."""
         from bruno.config import Settings
         from bruno.model import Model
 
         with (
             patch(
-                "bruno.model.AutoTokenizer.from_pretrained",
-                side_effect=OSError("We couldn't connect"),
+                "bruno.model.AutoTokenizer.from_pretrained", side_effect=kind("stop")
             ),
-            pytest.raises(ModelLoadError, match="'org/none': We couldn't connect"),
+            pytest.raises(ModelLoadError, match=f"'org/none': {kind.__name__}: stop"),
         ):
             Model(Settings(model="org/none"))
 
-    @pytest.mark.parametrize(
-        "specification",
-        [
-            {"dataset": "org/none", "split": "train"},
-            {"dataset": "allenai/c4", "config": "en", "split": "train[:5]"},
-        ],
-    )
-    def test_dataset(self, specification):
-        """Datasets raises Python's own ConnectionError, not that of requests."""
-        from bruno.config import DatasetSpecification
-        from bruno.utils import load_prompts
+    def test_other_model(self):
+        """The model of --evaluate-model is only loaded at the end."""
+        from bruno.model import Model
 
-        name = specification["dataset"]
+        model = MagicMock()
+        model.reload_model.side_effect = OSError("stop")
+        with pytest.raises(ModelLoadError, match="'org/none': OSError: stop"):
+            Model.switch_model(model, "org/none")
+
+    @pytest.mark.parametrize("kind", [ConnectionError, RuntimeError])
+    @pytest.mark.parametrize(
+        ("name", "config", "split"),
+        [("org/none", None, "train"), ("allenai/c4", "en", "train[:5]")],
+    )
+    def test_dataset(self, name, config, split, kind):
+        """Datasets raises Python's own ConnectionError, not that of requests."""
         with (
-            patch(
-                "bruno.utils.load_dataset",
-                side_effect=ConnectionError("Couldn't reach the Hub"),
-            ),
-            pytest.raises(DatasetError, match=f"'{name}': Couldn't reach the Hub"),
+            patch("bruno.utils.load_dataset", side_effect=kind("stop")),
+            pytest.raises(DatasetError, match=f"'{name}': {kind.__name__}: stop"),
         ):
-            load_prompts(DatasetSpecification(column="text", **specification))
+            load(name, config=config, split=split)
+
+    def test_interrupt_while_loading_a_dataset(self):
+        """Ctrl+C is not an error of the data set."""
+        with (
+            patch("bruno.utils.load_dataset", side_effect=KeyboardInterrupt),
+            pytest.raises(KeyboardInterrupt),
+        ):
+            load("org/none")
+
+    def test_folder_without_a_dataset(self, tmp_path):
+        with pytest.raises(DatasetError, match="FileNotFoundError: "):
+            load(str(tmp_path))
+
+    def test_dataset_is_not_found(self, capsys):
+        """The data set is missing, not its config."""
+        with (
+            patch("bruno.utils.load_dataset", side_effect=DatasetNotFoundError("stop")),
+            pytest.raises(DatasetError, match="^Dataset 'org/none' not found"),
+        ):
+            load("org/none")
+        assert "Dataset Not Found: org/none" in capsys.readouterr().out
+
+    def test_column_is_not_found(self):
+        dataset = Dataset.from_dict({"prompt": ["a"]})
+        with (
+            patch("bruno.utils.load_dataset", return_value=dataset),
+            pytest.raises(DatasetError, match=r"Available columns: \['prompt'\]"),
+        ):
+            load("org/none")
+
+    def test_split_with_square_brackets(self, capsys):
+        """A split can look like markup."""
+        with (
+            patch("bruno.utils.load_dataset", side_effect=ValueError("split")),
+            pytest.raises(DatasetError),
+        ):
+            load("org/none", split="train[/2]")
+        assert "Invalid Split Format: train[/2]" in capsys.readouterr().out
+
+
+def test_print_keeps_colons(capsys):
+    """Rich would turn :x: into an emoji."""
+    from bruno.utils import print
+
+    print("a:x:b")
+    assert "a:x:b" in capsys.readouterr().out
 
 
 class TestRunValidationErrors:
