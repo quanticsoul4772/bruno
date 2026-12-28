@@ -967,6 +967,11 @@ class Model:
                 f"Network error downloading tokenizer for '{settings.model}'. "
                 f"Check internet connection."
             ) from error
+        except OSError as error:
+            # Transformers turns the errors above into this one, with an explanation.
+            raise ModelLoadError(
+                f"Cannot load the tokenizer of '{settings.model}': {error}"
+            ) from error
 
         # Fallback for tokenizers that don't declare a special pad token.
         if self.tokenizer.pad_token is None:

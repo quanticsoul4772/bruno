@@ -12,7 +12,11 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from bruno.exceptions import (
+    BatchSizeError,
+    ConfigurationError,
+    DatasetError,
     GateAbliterationError,
+    ModelLoadError,
     MoEAbliterationError,
     ResidualExtractionError,
     WeightModificationError,
@@ -56,6 +60,9 @@ class TestMainEntryPoint:
             (GateAbliterationError, "Gate Abliteration Error"),
             (MoEAbliterationError, "MoE-Specific Error"),
             (ResidualExtractionError, "Residual Extraction Error"),
+            (ConfigurationError, "Error: "),
+            (ModelLoadError, "Error: "),
+            (BatchSizeError, "Error: "),
         ],
     )
     def test_main_ends_with_an_error_status(self, error, message, capsys):
@@ -64,14 +71,51 @@ class TestMainEntryPoint:
 
         with (
             patch("bruno.main.install"),
-            patch("bruno.main.run", side_effect=error("the cause")),
+            patch("bruno.main.run", side_effect=error("the cause [/x]")),
             pytest.raises(SystemExit) as stopped,
         ):
             main()
         assert stopped.value.code == 1
         output = capsys.readouterr().out
         assert message in output
-        assert "the cause" in output
+        assert "the cause [/x]" in output
+        assert "None" not in output
+
+    @pytest.mark.parametrize(
+        ("error", "shown"),
+        [
+            (DatasetError("Cannot write"), True),
+            (DatasetError("Cannot write: disk [/x]"), False),
+            (ConfigurationError("Cannot open"), False),
+        ],
+    )
+    def test_main_shows_the_cause_once(self, error, shown, capsys):
+        """The cause is only shown if the message can't have it already."""
+        from bruno.main import main
+
+        error.__cause__ = OSError("disk [/x]")
+        with (
+            patch("bruno.main.install"),
+            patch("bruno.main.run", side_effect=error),
+            pytest.raises(SystemExit) as stopped,
+        ):
+            main()
+        assert stopped.value.code == 1
+        output = capsys.readouterr().out
+        assert f"Error: {error}" in output
+        assert ("OSError: disk [/x]" in output) is shown
+
+    def test_main_shuts_down_if_an_own_error_masks_the_interrupt(self, capsys):
+        """An own error doesn't hide that the user stopped the run."""
+        from bruno.main import main
+
+        error = ModelLoadError("Masked error")
+        error.__context__ = KeyboardInterrupt()
+        with patch("bruno.main.install"), patch("bruno.main.run", side_effect=error):
+            main()
+        output = capsys.readouterr().out
+        assert "Shutting down..." in output
+        assert "Masked error" not in output
 
     def test_main_reraises_other_exceptions(self):
         """Test main() re-raises non-KeyboardInterrupt exceptions."""
@@ -81,6 +125,46 @@ class TestMainEntryPoint:
             with patch("bruno.main.run", side_effect=ValueError("Test error")):
                 with pytest.raises(ValueError, match="Test error"):
                     main()
+
+
+class TestLoadingErrors:
+    """Test that errors of other libraries about loading become bruno's own."""
+
+    def test_tokenizer(self):
+        """Transformers raises an OSError for a model that can't be loaded."""
+        from bruno.config import Settings
+        from bruno.model import Model
+
+        with (
+            patch(
+                "bruno.model.AutoTokenizer.from_pretrained",
+                side_effect=OSError("We couldn't connect"),
+            ),
+            pytest.raises(ModelLoadError, match="'org/none': We couldn't connect"),
+        ):
+            Model(Settings(model="org/none"))
+
+    @pytest.mark.parametrize(
+        "specification",
+        [
+            {"dataset": "org/none", "split": "train"},
+            {"dataset": "allenai/c4", "config": "en", "split": "train[:5]"},
+        ],
+    )
+    def test_dataset(self, specification):
+        """Datasets raises Python's own ConnectionError, not that of requests."""
+        from bruno.config import DatasetSpecification
+        from bruno.utils import load_prompts
+
+        name = specification["dataset"]
+        with (
+            patch(
+                "bruno.utils.load_dataset",
+                side_effect=ConnectionError("Couldn't reach the Hub"),
+            ),
+            pytest.raises(DatasetError, match=f"'{name}': Couldn't reach the Hub"),
+        ):
+            load_prompts(DatasetSpecification(column="text", **specification))
 
 
 class TestRunValidationErrors:

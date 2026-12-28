@@ -392,6 +392,10 @@ def load_prompts(specification: DatasetSpecification) -> list[str]:
                     f"Try: --unhelpfulness-prompts.config en"
                 ) from e
             raise
+        except OSError as e:
+            raise DatasetError(
+                f"Cannot load dataset '{specification.dataset}': {e}"
+            ) from e
         except KeyboardInterrupt:
             raise
     else:
@@ -486,7 +490,9 @@ def load_prompts(specification: DatasetSpecification) -> list[str]:
                     f"Insufficient disk space to download dataset '{specification.dataset}'. "
                     f"Free up space or use smaller split."
                 ) from e
-            raise
+            raise DatasetError(
+                f"Cannot load dataset '{specification.dataset}': {e}"
+            ) from e
         except KeyboardInterrupt:
             raise
 
