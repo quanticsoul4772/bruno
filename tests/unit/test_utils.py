@@ -214,6 +214,7 @@ class TestLoadPrompts:
         import pytest
 
         from bruno.config import DatasetSpecification
+        from bruno.exceptions import DatasetError
         from bruno.utils import load_prompts
 
         spec = DatasetSpecification(
@@ -234,7 +235,7 @@ class TestLoadPrompts:
             with patch("bruno.utils.Path") as mock_path:
                 mock_path.return_value.exists.return_value = False
 
-                with pytest.raises(ValueError, match="Stream exhausted early"):
+                with pytest.raises(DatasetError, match="Stream exhausted early"):
                     load_prompts(spec)
 
     def test_load_prompts_c4_stream_iteration_error(self):
@@ -242,6 +243,7 @@ class TestLoadPrompts:
         import pytest
 
         from bruno.config import DatasetSpecification
+        from bruno.exceptions import DatasetError
         from bruno.utils import load_prompts
 
         spec = DatasetSpecification(
@@ -264,9 +266,8 @@ class TestLoadPrompts:
             with patch("bruno.utils.Path") as mock_path:
                 mock_path.return_value.exists.return_value = False
 
-                # The ConnectionError during iteration is not caught by the retry logic
-                # so it propagates as-is
-                with pytest.raises(ConnectionError, match="Network interruption"):
+                # This is Python's own ConnectionError, which is not retried.
+                with pytest.raises(DatasetError, match="Network interruption"):
                     load_prompts(spec)
 
 

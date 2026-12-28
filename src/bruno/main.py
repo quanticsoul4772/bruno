@@ -60,6 +60,7 @@ from optuna.exceptions import ExperimentalWarning
 from optuna.trial import FrozenTrial
 from pydantic import ValidationError
 from questionary import Choice, Style
+from rich.markup import escape
 from rich.traceback import install
 
 from .config import Settings
@@ -79,7 +80,9 @@ from .exceptions import (
     AbliterationError,
     BatchSizeError,
     ConceptConeError,
+    ConfigurationError,
     GateAbliterationError,
+    HereticError,
     ModelInferenceError,
     MoEAbliterationError,
     ResidualExtractionError,
@@ -1996,6 +1999,17 @@ def run():
                 print("[yellow]You can try again or select a different action[/]")
 
 
+def get_causes(error: BaseException) -> list[BaseException]:
+    """Return the errors that led to this one, the direct cause first."""
+    causes: list[BaseException] = []
+    cause = error.__cause__ or error.__context__
+    # An error can be its own cause.
+    while cause is not None and cause not in causes:
+        causes.append(cause)
+        cause = cause.__cause__ or cause.__context__
+    return causes
+
+
 def main():
     # Install Rich traceback handler.
     install()
@@ -2005,7 +2019,7 @@ def main():
     except WeightModificationError as error:
         print()
         print("[red]Abliteration Failed: Weight Modification Error[/]")
-        print(f"[yellow]{error}[/]")
+        print(f"[yellow]{escape(str(error))}[/]")
         print()
         print("[yellow]Possible causes:[/]")
         print("  - NaN/Inf values in refusal directions")
@@ -2020,7 +2034,7 @@ def main():
     except GateAbliterationError as error:
         print()
         print("[red]Abliteration Failed: Gate Abliteration Error[/]")
-        print(f"[yellow]{error}[/]")
+        print(f"[yellow]{escape(str(error))}[/]")
         print()
         print("[yellow]Possible causes:[/]")
         print("  - Routing collapsed after gate ablation")
@@ -2037,7 +2051,7 @@ def main():
     except MoEAbliterationError as error:
         print()
         print("[red]Abliteration Failed: MoE-Specific Error[/]")
-        print(f"[yellow]{error}[/]")
+        print(f"[yellow]{escape(str(error))}[/]")
         print()
         print("[yellow]Possible causes:[/]")
         print("  - MoE gate output format incompatible")
@@ -2054,7 +2068,7 @@ def main():
     except ResidualExtractionError as error:
         print()
         print("[red]Abliteration Failed: Residual Extraction Error[/]")
-        print(f"[yellow]{error}[/]")
+        print(f"[yellow]{escape(str(error))}[/]")
         print()
         print("[yellow]Possible causes:[/]")
         print("  - GPU out of memory during batch processing")
@@ -2069,12 +2083,23 @@ def main():
     except BaseException as error:
         # Transformers appears to handle KeyboardInterrupt (or BaseException)
         # internally in some places, which can re-raise a different error in the handler,
-        # masking the root cause. We therefore check both the error itself and its context.
-        if isinstance(error, KeyboardInterrupt) or isinstance(
-            error.__context__, KeyboardInterrupt
-        ):
+        # masking the root cause. We therefore check both the error itself and its causes.
+        causes = get_causes(error)
+        if any(isinstance(e, KeyboardInterrupt) for e in [error, *causes]):
             print()
             print("[red]Shutting down...[/]")
+        elif isinstance(error, HereticError):
+            # The message explains the error. A traceback would only hide it.
+            print()
+            message = str(error)
+            print(f"[red]Error: {escape(message)}[/]")
+            # create_study() puts the useful part of the causes in its message.
+            if not isinstance(error, ConfigurationError):
+                for cause in causes:
+                    if str(cause) not in message:
+                        message += str(cause)
+                        print(f"[dim]{type(cause).__name__}: {escape(str(cause))}[/]")
+            sys.exit(1)
         else:
             raise
     finally:
@@ -2082,4 +2107,4 @@ def main():
         if error_tracker.count() > 0:
             print()
             print("[dim]" + "=" * 50 + "[/dim]")
-            print(f"[dim]{error_tracker.get_summary()}[/dim]")
+            print(f"[dim]{escape(error_tracker.get_summary())}[/dim]")
