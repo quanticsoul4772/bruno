@@ -14,7 +14,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from datasets.exceptions import DatasetNotFoundError
+from rich.errors import StyleSyntaxError
 from rich.markup import escape
+from rich.style import Style
 
 from bruno.config import DatasetSpecification, Settings
 from bruno.config_verify import log_effective_settings, print_config_summary
@@ -26,15 +28,13 @@ from bruno.utils import print as show
 
 SOURCE = Path(__file__).parents[2] / "src" / "bruno"
 
-# bruno-vast prints through a console of its own and is not checked.
-NOT_CHECKED = {"vast.py"}
-
 # Settings that hold text of the user.
 TEXT_SETTINGS = {"model", "evaluate_model", "study_name", "dataset", "split", "column"}
 
 # The two functions that escape text, and what Rich reads as a tag.
 ESCAPES = ("escape", "escape_no_tag")
 TAG = re.compile(r"\[[a-z#/@][^\[]*?]")
+OPEN_TAG = re.compile(r"(?<!\\)\[([a-z#/@][^\[]*?)]")
 
 
 def squeeze(text: str) -> str:
@@ -120,7 +120,36 @@ def misplaced(source: str, path: Path) -> list[str]:
     return [message for _, message in sorted(found)]
 
 
-CHECKED = sorted(path for path in SOURCE.rglob("*.py") if path.name not in NOT_CHECKED)
+def dropped(source: str, path: Path) -> list[str]:
+    """Return the brackets in fixed texts that Rich takes for a tag and drops."""
+    tree = ast.parse(source)
+    names = print_names(tree, path)
+    found = set()
+    for call in ast.walk(tree):
+        if not isinstance(call, ast.Call):
+            continue
+        name = call.func.id if isinstance(call.func, ast.Name) else None
+        method = call.func.attr if isinstance(call.func, ast.Attribute) else None
+        if name not in names and method not in ("print", "input"):
+            continue
+        for text in ast.walk(call):
+            if isinstance(text, ast.Constant) and isinstance(text.value, str):
+                for tag in OPEN_TAG.findall(text.value):
+                    if tag != "/" and not is_style(tag.removeprefix("/")):
+                        found.add(f"{path.name}:{text.lineno}: [{tag}]")
+    return sorted(found)
+
+
+def is_style(text: str) -> bool:
+    """Report whether Rich knows the text as a style, such as bold red."""
+    try:
+        Style.parse(text)
+    except StyleSyntaxError:
+        return False
+    return True
+
+
+CHECKED = sorted(SOURCE.rglob("*.py"))
 
 
 def source_name(path: Path) -> str:
@@ -136,6 +165,25 @@ def test_errors_and_text_settings_are_escaped(path):
 @pytest.mark.parametrize("path", CHECKED, ids=source_name)
 def test_escaped_values_fit_what_follows(path):
     assert misplaced(path.read_text(encoding="utf-8"), path) == []
+
+
+@pytest.mark.parametrize("path", CHECKED, ids=source_name)
+def test_brackets_in_fixed_texts_are_shown(path):
+    assert dropped(path.read_text(encoding="utf-8"), path) == []
+
+
+def test_the_check_finds_brackets_that_are_dropped():
+    source = (
+        "from .utils import print\n"
+        "print('[bold]Go on?[/bold] [y/N] [1] [N/A]')\n"
+        "console.input(f'{name}? [a/b]')\n"
+        "print('Go on? \\\\[y/N]')\n"
+        "text = '[c/d]'\n"
+    )
+    assert dropped(source, Path("sample.py")) == [
+        "sample.py:2: [y/N]",
+        "sample.py:3: [a/b]",
+    ]
 
 
 def test_the_check_finds_what_is_not_escaped():
