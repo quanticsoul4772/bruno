@@ -3,6 +3,8 @@
 from dataclasses import dataclass, field
 from datetime import timedelta
 
+from rich.markup import escape
+
 from .feature_tracker import feature_tracker
 from .utils import print as rich_print
 
@@ -50,9 +52,9 @@ class AbliterationSummary:
 
         # Model Information
         rich_print("\n[bold]Model Information:[/]")
-        rich_print(f"  Model: {self.model_name}")
+        rich_print(f"  Model: {escape(str(self.model_name))}")
         rich_print(f"  Size: {self.model_size}")
-        rich_print(f"  Output: {self.final_model_path}")
+        rich_print(f"  Output: {escape(str(self.final_model_path))}")
 
         # Execution Statistics
         rich_print("\n[bold]Execution Statistics:[/]")
@@ -116,7 +118,7 @@ class AbliterationSummary:
             for failed in feature_summary["failed"]:
                 feature = feature_tracker.features[failed["name"]]
                 rich_print(f"  - {feature.display_name}")
-                rich_print(f"     Reason: {failed['reason']}")
+                rich_print(f"     Reason: {escape(str(failed['reason']))}")
                 rich_print(f"     Fallback: {failed.get('fallback', 'None')}")
 
         # Error Summary

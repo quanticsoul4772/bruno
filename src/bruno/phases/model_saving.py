@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from huggingface_hub import ModelCard, ModelCardData, get_token
+from rich.markup import escape
 
 if TYPE_CHECKING:
     from ..validation import ValidationReport
@@ -40,16 +41,16 @@ def save_model_local(
         True if save succeeded, False otherwise
     """
     try:
-        print(f"Saving model to [bold]{save_directory}[/]...")
+        print(f"Saving model to [bold]{escape(str(save_directory))}[/]...")
         # If the path is a file, save_pretrained() saves nothing and raises no error.
         Path(save_directory).mkdir(parents=True, exist_ok=True)
         model.model.save_pretrained(save_directory)
         model.tokenizer.save_pretrained(save_directory)
-        print(f"[bold green]Model saved to {save_directory}[/]")
+        print(f"[bold green]Model saved to {escape(str(save_directory))}[/]")
         return True
 
     except PermissionError:
-        print(f"[red]Permission Denied: {save_directory}[/]")
+        print(f"[red]Permission Denied: {escape(str(save_directory))}[/]")
         print("[yellow]Check directory permissions or choose different path[/]")
         return False
 
@@ -62,7 +63,7 @@ def save_model_local(
             print("[red]Insufficient Disk Space[/]")
             print("[yellow]Free up space or choose different location[/]")
         else:
-            print(f"[red]Failed to save model: {e}[/]")
+            print(f"[red]Failed to save model: {escape(str(e))}[/]")
         return False
 
 
@@ -108,7 +109,7 @@ def upload_model_huggingface(
         return False
 
     print()
-    print(f"Uploading model to HuggingFace: [bold]{repo_id}[/]...")
+    print(f"Uploading model to HuggingFace: [bold]{escape(str(repo_id))}[/]...")
 
     try:
         model.model.push_to_hub(
@@ -134,7 +135,7 @@ def upload_model_huggingface(
                 features_active=features_active,
             )
 
-        print(f"[bold green]Model uploaded to {repo_id}[/]")
+        print(f"[bold green]Model uploaded to {escape(str(repo_id))}[/]")
         return True
 
     except HfHubHTTPError as error:
@@ -142,13 +143,13 @@ def upload_model_huggingface(
             print("[red]Authentication Failed[/]")
             print("[yellow]Run: hf auth login[/]")
         elif error.response.status_code == 403:
-            print(f"[red]Permission Denied: {repo_id}[/]")
+            print(f"[red]Permission Denied: {escape(str(repo_id))}[/]")
             print("[yellow]Check repository permissions or create repository first[/]")
         elif error.response.status_code == 404:
-            print(f"[red]Repository Not Found: {repo_id}[/]")
+            print(f"[red]Repository Not Found: {escape(str(repo_id))}[/]")
             print("[yellow]Create repository first on HuggingFace Hub[/]")
         else:
-            print(f"[red]HuggingFace Hub Error: {error}[/]")
+            print(f"[red]HuggingFace Hub Error: {escape(str(error))}[/]")
         return False
 
     # The weights are first written to a temporary folder by safetensors, which has
@@ -158,7 +159,7 @@ def upload_model_huggingface(
             print("[red]Insufficient Disk Space[/]")
             print("[yellow]Free up space for model upload[/]")
         else:
-            print(f"[red]File System Error: {error}[/]")
+            print(f"[red]File System Error: {escape(str(error))}[/]")
         return False
 
     except Exception as error:
@@ -168,7 +169,7 @@ def upload_model_huggingface(
             print("[red]Insufficient Disk Space[/]")
             print("[yellow]Free up space for model upload[/]")
         else:
-            print(f"[red]Failed to upload to HuggingFace: {error}[/]")
+            print(f"[red]Failed to upload to HuggingFace: {escape(str(error))}[/]")
             print("[yellow]Check network connection and repository permissions[/]")
         return False
 

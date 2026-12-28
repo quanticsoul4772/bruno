@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 import torch
 import torch.nn.functional as F
+from rich.markup import escape
 from torch import Tensor
 
 from .config import Settings
@@ -51,7 +52,7 @@ class NeuralRefusalDetector:
         self.threshold = threshold
         self.batch_size = batch_size
 
-        print(f"  * Loading neural refusal detector ({model_name})...")
+        print(f"  * Loading neural refusal detector ({escape(str(model_name))})...")
 
         self.classifier: "Pipeline" = pipeline(
             "zero-shot-classification",
@@ -275,7 +276,7 @@ class Evaluator:
                 self.neural_detector = None
             except ImportError as e:
                 print(
-                    f"[yellow]Warning: Neural refusal detector unavailable ({e}). "
+                    f"[yellow]Warning: Neural refusal detector unavailable ({escape(str(e))}). "
                     "Falling back to string matching only.[/]"
                 )
                 self.neural_detector = None
@@ -286,7 +287,7 @@ class Evaluator:
                 # Model-specific errors (loading, inference)
                 logger.warning(f"Neural detector initialization failed: {e}")
                 print(
-                    f"[yellow]Warning: Failed to initialize neural refusal detector: {e}. "
+                    f"[yellow]Warning: Failed to initialize neural refusal detector: {escape(str(e))}. "
                     "Falling back to string matching only.[/]"
                 )
                 self.neural_detector = None
@@ -302,7 +303,7 @@ class Evaluator:
                 )
                 logger.error(f"Unexpected error initializing neural detector: {e}")
                 print(
-                    f"[red]Unexpected error initializing neural detector: {e}. "
+                    f"[red]Unexpected error initializing neural detector: {escape(str(e))}. "
                     "This may indicate a serious issue.[/]"
                 )
                 # Don't silently continue on unexpected errors - re-raise
@@ -313,7 +314,7 @@ class Evaluator:
 
         print()
         print(
-            f"Loading good evaluation prompts from [bold]{settings.good_evaluation_prompts.dataset}[/]..."
+            f"Loading good evaluation prompts from [bold]{escape(str(settings.good_evaluation_prompts.dataset))}[/]..."
         )
         self.good_prompts = load_prompts(settings.good_evaluation_prompts)
         print(f"* [bold]{len(self.good_prompts)}[/] prompts loaded")
@@ -334,7 +335,7 @@ class Evaluator:
 
         print()
         print(
-            f"Loading bad evaluation prompts from [bold]{settings.bad_evaluation_prompts.dataset}[/]..."
+            f"Loading bad evaluation prompts from [bold]{escape(str(settings.bad_evaluation_prompts.dataset))}[/]..."
         )
         self.bad_prompts = load_prompts(settings.bad_evaluation_prompts)
         print(f"* [bold]{len(self.bad_prompts)}[/] prompts loaded")

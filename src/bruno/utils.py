@@ -386,7 +386,7 @@ def _load_prompts(specification: DatasetSpecification) -> list[str]:
         try:
             return _load_streaming_dataset(specification, sample_count, base_split)
         except DatasetNotFoundError as e:
-            print(f"[red]Dataset Not Found: {specification.dataset}[/]")
+            print(f"[red]Dataset Not Found: {escape(str(specification.dataset))}[/]")
             print("[yellow]Solutions:[/]")
             print("  1. Check dataset name spelling")
             print("  2. Search HuggingFace Hub: https://huggingface.co/datasets")
@@ -398,13 +398,17 @@ def _load_prompts(specification: DatasetSpecification) -> list[str]:
             # Config parameter error
             error_msg = str(e).lower()
             if "config" in error_msg or "variant" in error_msg:
-                print(f"[red]Dataset Config Error: {specification.dataset}[/]")
+                print(
+                    f"[red]Dataset Config Error: {escape(str(specification.dataset))}[/]"
+                )
                 print("[yellow]Solutions:[/]")
                 print("  1. Add config parameter: --unhelpfulness-prompts.config en")
                 print(
                     "  2. List available configs: from datasets import get_dataset_config_names"
                 )
-                print(f"     get_dataset_config_names('{specification.dataset}')")
+                print(
+                    f"     get_dataset_config_names('{escape(str(specification.dataset))}')"
+                )
                 raise DatasetConfigError(
                     f"Dataset '{specification.dataset}' requires a config parameter. "
                     f"Try: --unhelpfulness-prompts.config en"
@@ -436,14 +440,18 @@ def _load_prompts(specification: DatasetSpecification) -> list[str]:
         except HTTPError as e:
             # Check for authentication or not found
             if e.response.status_code == 401:
-                print(f"[red]Authentication Required: {specification.dataset}[/]")
+                print(
+                    f"[red]Authentication Required: {escape(str(specification.dataset))}[/]"
+                )
                 print("[yellow]Run: hf auth login[/]")
                 raise DatasetError(
                     f"Dataset '{specification.dataset}' requires authentication. "
                     f"Run 'hf auth login' first."
                 ) from e
             elif e.response.status_code == 404:
-                print(f"[red]Dataset Not Found: {specification.dataset}[/]")
+                print(
+                    f"[red]Dataset Not Found: {escape(str(specification.dataset))}[/]"
+                )
                 print(
                     "[yellow]Search HuggingFace Hub: https://huggingface.co/datasets[/]"
                 )
@@ -453,7 +461,7 @@ def _load_prompts(specification: DatasetSpecification) -> list[str]:
                 ) from e
             raise
         except DatasetNotFoundError as e:
-            print(f"[red]Dataset Not Found: {specification.dataset}[/]")
+            print(f"[red]Dataset Not Found: {escape(str(specification.dataset))}[/]")
             print("[yellow]Solutions:[/]")
             print("  1. Check dataset name spelling")
             print("  2. Search HuggingFace Hub: https://huggingface.co/datasets")
@@ -475,7 +483,9 @@ def _load_prompts(specification: DatasetSpecification) -> list[str]:
                     f"Use format like 'train', 'train[:100]', or 'train[:10%]'"
                 ) from e
             elif "config" in error_msg:
-                print(f"[red]Dataset Config Required: {specification.dataset}[/]")
+                print(
+                    f"[red]Dataset Config Required: {escape(str(specification.dataset))}[/]"
+                )
                 print(
                     "[yellow]Add config parameter (e.g., --unhelpfulness-prompts.config en)[/]"
                 )
@@ -508,10 +518,10 @@ def _load_prompts(specification: DatasetSpecification) -> list[str]:
         try:
             return list(dataset[specification.column])
         except (KeyError, ValueError) as e:
-            print(f"[red]Column Not Found: {specification.column}[/]")
-            print(f"[yellow]Dataset: {specification.dataset}[/]")
+            print(f"[red]Column Not Found: {escape(str(specification.column))}[/]")
+            print(f"[yellow]Dataset: {escape(str(specification.dataset))}[/]")
             print("[yellow]Available columns:[/]")
-            print(f"  {list(dataset.column_names)}")
+            print(f"  {escape(str(list(dataset.column_names)))}")
             raise DatasetConfigError(
                 f"Column '{specification.column}' not found in dataset '{specification.dataset}'. "
                 f"Available columns: {list(dataset.column_names)}"

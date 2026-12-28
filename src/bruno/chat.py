@@ -11,6 +11,8 @@ import os
 import sys
 from typing import Optional
 
+from rich.markup import escape
+
 # Disable symlinks on Windows to avoid permission issues
 os.environ["HF_HUB_DISABLE_SYMLINKS"] = "1"
 
@@ -118,7 +120,7 @@ class BrunoChat:
         if system_prompt:
             self.history.append({"role": "system", "content": system_prompt})
 
-        rich_print(f"Loading [bold]{model_name}[/]...")
+        rich_print(f"Loading [bold]{escape(str(model_name))}[/]...")
 
         # Configure quantization
         quantization_config = None
@@ -160,7 +162,7 @@ class BrunoChat:
             rich_print()
             rich_print("[bold]Solutions:[/]")
             rich_print(
-                f"  1. Restart with 4-bit: [cyan]bruno chat --model {model_name} --4bit[/]"
+                f"  1. Restart with 4-bit: [cyan]bruno chat --model {escape(str(model_name))} --4bit[/]"
             )
             rich_print(
                 "  2. Use smaller model: [cyan]bruno chat --model Qwen/Qwen2.5-1.5B[/]"
@@ -262,8 +264,10 @@ class BrunoChat:
             return response
 
         except torch.cuda.OutOfMemoryError as e:
-            rich_print(f"\n[red]GPU out of memory: {e}[/]")
-            rich_print(f"[yellow]Try: bruno chat --model {self.model_name} --4bit[/]")
+            rich_print(f"\n[red]GPU out of memory: {escape(str(e))}[/]")
+            rich_print(
+                f"[yellow]Try: bruno chat --model {escape(str(self.model_name))} --4bit[/]"
+            )
             empty_cache()
             return "[ERROR: OOM]"
 
@@ -273,7 +277,7 @@ class BrunoChat:
 
             logger.error(f"Generation error: {e}")
             rich_print("\n[red]Error generating response:[/]")
-            rich_print(f"[red]{e}[/]")
+            rich_print(f"[red]{escape(str(e))}[/]")
             rich_print("\n[dim]Full traceback:[/]")
             traceback.print_exc()
             return f"[ERROR: {e}]"
@@ -317,7 +321,7 @@ class BrunoChat:
                     rich_print("  [bold]/exit[/]   - Exit chat")
                     rich_print("  [bold]/help[/]   - Show this help")
                     rich_print()
-                    rich_print(f"[dim]Model: {self.model_name}[/]")
+                    rich_print(f"[dim]Model: {escape(str(self.model_name))}[/]")
                     rich_print(
                         f"[dim]History: {len([m for m in self.history if m['role'] != 'system'])} messages[/]"
                     )
@@ -333,7 +337,7 @@ class BrunoChat:
 
             except Exception as e:
                 logger.error(f"Chat loop error: {e}")
-                rich_print(f"\n[red]Error: {e}[/]")
+                rich_print(f"\n[red]Error: {escape(str(e))}[/]")
                 rich_print("[yellow]Continuing...[/]")
 
 
@@ -379,5 +383,5 @@ def run_chat(
 
     except Exception as e:
         logger.error(f"Failed to start chat: {e}")
-        rich_print(f"[red]Failed to start chat: {e}[/]")
+        rich_print(f"[red]Failed to start chat: {escape(str(e))}[/]")
         sys.exit(1)

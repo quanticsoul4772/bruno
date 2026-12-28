@@ -2,6 +2,8 @@
 
 from typing import Optional
 
+from rich.markup import escape
+
 from .utils import print as rich_print
 
 
@@ -27,18 +29,18 @@ def format_error_message(
     """
     lines = [
         f"[red]{operation} failed[/]",
-        f"[yellow]Reason:[/] {reason}",
+        f"[yellow]Reason:[/] {escape(str(reason))}",
         f"[yellow]Impact:[/] {impact}",
         "[yellow]Solutions:[/]",
     ]
 
     for i, solution in enumerate(solutions, 1):
-        lines.append(f"  {i}. {solution}")
+        lines.append(f"  {i}. {escape(str(solution))}")
 
     if context:
         lines.append("\n[dim]Additional Context:[/]")
         for key, value in context.items():
-            lines.append(f"  - {key}: {value}")
+            lines.append(f"  - {key}: {escape(str(value))}")
 
     return "\n".join(lines)
 
@@ -69,7 +71,7 @@ def format_warning_message(operation: str, issue: str, recommendation: str) -> s
     """
     return (
         f"[yellow]{operation} warning[/]\n"
-        f"[yellow]Issue:[/] {issue}\n"
+        f"[yellow]Issue:[/] {escape(str(issue))}\n"
         f"[yellow]Recommendation:[/] {recommendation}"
     )
 

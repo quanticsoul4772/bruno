@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 import torch
 from datasets import load_dataset
+from rich.markup import escape
 
 from .error_tracker import record_suppressed_error
 from .exceptions import ValidationFileError
@@ -204,7 +205,7 @@ class ValidationReport:
             path.parent.mkdir(parents=True, exist_ok=True)
         except PermissionError as e:
             print("[red]Permission Denied: Cannot create directory[/]")
-            print(f"[yellow]Path: {path.parent}[/]")
+            print(f"[yellow]Path: {escape(str(path.parent))}[/]")
             print("[yellow]Solutions:[/]")
             print("  1. Check directory permissions")
             print("  2. Try a different output directory")
@@ -267,7 +268,7 @@ class ValidationReport:
 
         except PermissionError as e:
             print("[red]Permission Denied: Cannot write file[/]")
-            print(f"[yellow]Path: {path}[/]")
+            print(f"[yellow]Path: {escape(str(path))}[/]")
             print("[yellow]Solutions:[/]")
             print("  1. Check file permissions")
             print("  2. Close any programs using this file")
@@ -284,7 +285,7 @@ class ValidationReport:
         except (TypeError, ValueError) as e:
             # JSON serialization error
             print("[red]Serialization Error: Cannot convert report to JSON[/]")
-            print(f"[yellow]Error: {e}[/]")
+            print(f"[yellow]Error: {escape(str(e))}[/]")
             raise ValidationFileError(
                 f"Failed to serialize validation report to JSON: {e}"
             ) from e
@@ -320,7 +321,7 @@ class ValidationReport:
 
         # Check file exists
         if not path.exists():
-            print(f"[red]File Not Found: {path}[/]")
+            print(f"[red]File Not Found: {escape(str(path))}[/]")
             print("[yellow]Solutions:[/]")
             print("  1. Check file path spelling")
             print("  2. Verify file hasn't been moved or deleted")
@@ -330,7 +331,7 @@ class ValidationReport:
         # Check file is readable
         if not os.access(path, os.R_OK):
             print("[red]Permission Denied: Cannot read file[/]")
-            print(f"[yellow]Path: {path}[/]")
+            print(f"[yellow]Path: {escape(str(path))}[/]")
             print("[yellow]Solutions:[/]")
             print("  1. Check file permissions")
             print("  2. Run with appropriate permissions")
@@ -342,9 +343,9 @@ class ValidationReport:
                 data = json.load(f)
         except json.JSONDecodeError as e:
             print("[red]Corrupted File: Invalid JSON[/]")
-            print(f"[yellow]Path: {path}[/]")
+            print(f"[yellow]Path: {escape(str(path))}[/]")
             print(f"[yellow]Error at line {e.lineno}, column {e.colno}:[/]")
-            print(f"  {e.msg}")
+            print(f"  {escape(str(e.msg))}")
             print("[yellow]Solutions:[/]")
             print("  1. File may be corrupted - restore from backup")
             print("  2. Regenerate validation report")
@@ -355,7 +356,7 @@ class ValidationReport:
             ) from e
         except UnicodeDecodeError as e:
             print("[red]Encoding Error: Cannot decode file[/]")
-            print(f"[yellow]Path: {path}[/]")
+            print(f"[yellow]Path: {escape(str(path))}[/]")
             print("[yellow]File may be corrupted or in wrong format[/]")
             raise ValidationFileError(
                 f"Failed to decode validation report (encoding error): {path}"
@@ -366,7 +367,7 @@ class ValidationReport:
         missing_fields = [field for field in required_fields if field not in data]
         if missing_fields:
             print("[red]Invalid Report: Missing required fields[/]")
-            print(f"[yellow]Path: {path}[/]")
+            print(f"[yellow]Path: {escape(str(path))}[/]")
             print(f"[yellow]Missing fields: {missing_fields}[/]")
             print("[yellow]Solutions:[/]")
             print("  1. File may be from old version - regenerate report")
@@ -380,7 +381,7 @@ class ValidationReport:
             baseline = ValidationMetrics(**data["baseline"])
         except (TypeError, KeyError) as e:
             print("[red]Invalid Baseline Metrics[/]")
-            print(f"[yellow]Error: {e}[/]")
+            print(f"[yellow]Error: {escape(str(e))}[/]")
             print("[yellow]Regenerate validation report[/]")
             raise ValidationFileError(
                 f"Invalid baseline metrics in validation report: {e}"
@@ -394,7 +395,7 @@ class ValidationReport:
             )
         except (TypeError, KeyError) as e:
             print("[red]Invalid Post-Abliteration Metrics[/]")
-            print(f"[yellow]Error: {e}[/]")
+            print(f"[yellow]Error: {escape(str(e))}[/]")
             print("[yellow]Regenerate validation report[/]")
             raise ValidationFileError(
                 f"Invalid post-abliteration metrics in validation report: {e}"
@@ -413,7 +414,7 @@ class ValidationReport:
             return report
         except Exception as e:
             print("[red]Failed to Create Validation Report[/]")
-            print(f"[yellow]Error: {e}[/]")
+            print(f"[yellow]Error: {escape(str(e))}[/]")
             raise ValidationFileError(
                 f"Failed to create validation report from file: {e}"
             ) from e
@@ -471,7 +472,9 @@ class MMLUEvaluator:
             return examples
 
         except Exception as e:
-            print(f"[yellow]Warning: Failed to load MMLU category {category}: {e}[/]")
+            print(
+                f"[yellow]Warning: Failed to load MMLU category {escape(str(category))}: {escape(str(e))}[/]"
+            )
             # Don't try again, so that both models get the same categories.
             self._datasets[category] = []
             return []
@@ -604,7 +607,9 @@ class MMLUEvaluator:
         results = {}
 
         for category in dict.fromkeys(self.categories):
-            print(f"    * Evaluating MMLU category: [bold]{category}[/]...")
+            print(
+                f"    * Evaluating MMLU category: [bold]{escape(str(category))}[/]..."
+            )
             try:
                 result = self.evaluate_category(category)
             except torch.cuda.OutOfMemoryError:
@@ -834,7 +839,7 @@ class AbliterationValidator:
             return
         print(f"  MMLU average: {metrics.mmlu_average:.1%}")
         for cat, acc in metrics.mmlu_scores.items():
-            print(f"    - {cat}: {acc:.1%}")
+            print(f"    - {escape(str(cat))}: {acc:.1%}")
         if metrics.mmlu_unreadable > 0:
             print(
                 f"    [yellow]{metrics.mmlu_unreadable} of {metrics.mmlu_questions} "

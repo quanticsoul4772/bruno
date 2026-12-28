@@ -15,6 +15,7 @@ from dataclasses import dataclass, replace
 
 import torch
 import torch.nn.functional as F
+from rich.markup import escape
 from torch import Tensor
 
 from ..config import Settings
@@ -335,7 +336,7 @@ def extract_sacred_directions(
 
     except Exception as e:
         print(
-            f"[yellow]Warning: Failed to load sacred prompts: {e}. "
+            f"[yellow]Warning: Failed to load sacred prompts: {escape(str(e))}. "
             f"Skipping sacred direction preservation.[/yellow]"
         )
         record_suppressed_error(

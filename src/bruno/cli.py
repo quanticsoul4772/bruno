@@ -11,6 +11,8 @@ Provides subcommands:
 import os
 import sys
 
+from rich.markup import escape
+
 # Set environment variables before any HuggingFace imports
 os.environ["HF_HUB_DISABLE_SYMLINKS"] = "1"
 os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
@@ -166,7 +168,7 @@ def show_config(ctx):
         for err in error.errors():
             # Some errors have no location. Their message names the settings.
             name = f"[bold]{err['loc'][0]}[/]: " if err["loc"] else ""
-            print(f"{name}[yellow]{err['msg']}[/]")
+            print(f"{name}[yellow]{escape(str(err['msg']))}[/]")
         sys.exit(1)
 
     # Show config status
@@ -176,7 +178,7 @@ def show_config(ctx):
     if config_found:
         warnings = verify_config_was_parsed(settings)
         for warning in warnings:
-            print(f"[yellow]Warning: {warning}[/yellow]")
+            print(f"[yellow]Warning: {escape(str(warning))}[/yellow]")
 
     # Print full config summary
     print_config_summary(settings)
