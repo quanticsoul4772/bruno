@@ -49,7 +49,7 @@ from .exceptions import (
     WeightModificationError,
 )
 from .logging import get_logger
-from .utils import batchify, empty_cache, is_disk_full, print
+from .utils import batchify, empty_cache, escape_no_tag, is_disk_full, print
 
 logger = get_logger(__name__)
 
@@ -944,7 +944,7 @@ class Model:
             logger.error("Tokenizer for %s not found: %s", settings.model, error)
             print(f"[red]Tokenizer Not Found: {escape(str(settings.model))}[/]")
             print("[yellow]Solutions:[/]")
-            print(f"  1. Check model name spelling: {escape(str(settings.model))}")
+            print(f"  1. Check model name spelling: {escape_no_tag(settings.model)}")
             print("  2. Search HuggingFace Hub: https://huggingface.co/models")
             raise ModelLoadError(
                 f"Tokenizer for model '{settings.model}' not found. "
@@ -1010,7 +1010,9 @@ class Model:
                 print()
                 print(f"[red]Model Not Found: {escape(str(settings.model))}[/]")
                 print("[yellow]Solutions:[/]")
-                print(f"  1. Check model name spelling: {escape(str(settings.model))}")
+                print(
+                    f"  1. Check model name spelling: {escape_no_tag(settings.model)}"
+                )
                 print("  2. Search HuggingFace Hub: https://huggingface.co/models")
                 print("  3. Verify model exists and is not private")
                 raise ModelLoadError(
@@ -1059,7 +1061,7 @@ class Model:
                 # Other OS errors - let them fall through to general exception
                 self.model = None
                 empty_cache()
-                print(f"[red]Failed[/] ({escape(str(error))})")
+                print(f"[red]Failed[/] ({escape_no_tag(error)})")
                 continue
             except RuntimeError as error:
                 # Check if dtype incompatibility (probability tensor error)
@@ -1077,7 +1079,7 @@ class Model:
                 # Other runtime errors - let them fall through
                 self.model = None
                 empty_cache()
-                print(f"[red]Failed[/] ({escape(str(error))})")
+                print(f"[red]Failed[/] ({escape_no_tag(error)})")
                 continue
             except torch.cuda.OutOfMemoryError:
                 # GPU out of memory - try next dtype (lower precision)
@@ -1092,7 +1094,7 @@ class Model:
                 # Unexpected error - log and continue to next dtype
                 self.model = None
                 empty_cache()
-                print(f"[red]Failed[/] ({escape(str(error))})")
+                print(f"[red]Failed[/] ({escape_no_tag(error)})")
                 continue
 
             print("[green]Ok[/]")
@@ -1218,7 +1220,7 @@ class Model:
                 # Truly unexpected errors
                 logger.error(f"Unexpected error during model compilation: {e}")
                 print(
-                    f"[yellow]  * Unexpected compilation error: {escape(str(e))}. "
+                    f"[yellow]  * Unexpected compilation error: {escape_no_tag(e)}. "
                     f"Using uncompiled model.[/]"
                 )
                 # Continue without compilation rather than crashing
@@ -4898,7 +4900,7 @@ class Model:
             # Atomic rename (POSIX) or best-effort (Windows)
             Path(temp_path).replace(cache_path)
 
-            print(f"  * Saved {len(circuits)} circuits to {escape(str(cache_path))}")
+            print(f"  * Saved {len(circuits)} circuits to {escape_no_tag(cache_path)}")
 
         except OSError as e:
             error_msg = str(e).lower()
@@ -4916,7 +4918,7 @@ class Model:
                     f"Check directory permissions."
                 )
                 print(
-                    f"[yellow]  * Warning: Permission denied for {escape(str(cache_path))}, cache not saved[/]"
+                    f"[yellow]  * Warning: Permission denied for {escape_no_tag(cache_path)}, cache not saved[/]"
                 )
             else:
                 # Other OSErrors - log but don't crash (cache is optional)
@@ -4996,7 +4998,7 @@ class Model:
                 )
                 print(
                     f"[yellow]Warning: Circuit cache is for model "
-                    f"'{escape(str(cache_data.get('model')))}', not '{escape(str(self.settings.model))}'. "
+                    f"'{escape_no_tag(cache_data.get('model'))}', not '{escape_no_tag(self.settings.model)}'. "
                     f"Ignoring cache.[/yellow]"
                 )
                 return None
@@ -5021,7 +5023,7 @@ class Model:
             ]
 
             print(
-                f"  * Loaded {len(circuits)} circuits from cache: {escape(str(cache_path))}"
+                f"  * Loaded {len(circuits)} circuits from cache: {escape_no_tag(cache_path)}"
             )
             return circuits
 
@@ -5037,7 +5039,7 @@ class Model:
                 },
             )
             print(
-                f"[yellow]Warning: Failed to load circuit cache: {escape(str(e))}. "
+                f"[yellow]Warning: Failed to load circuit cache: {escape_no_tag(e)}. "
                 f"Will rediscover circuits.[/yellow]"
             )
             return None

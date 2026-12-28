@@ -45,10 +45,25 @@ logger = get_logger(__name__)
 print = Console(highlight=False, emoji=False).print
 
 
+def escape_no_tag(text: object) -> str:
+    """Escape text for a place in markup that no tag follows directly.
+
+    escape() doubles a backslash at the end of the text. That protects a tag
+    that follows directly, as in "[bold]{escape(path)}[/]". Where no tag
+    follows, both backslashes would be shown, so this function leaves one.
+    """
+    text = str(text)
+    escaped = escape(text)
+    if text.endswith("\\") and not text.endswith("\\\\"):
+        return escaped[:-1]
+    return escaped
+
+
 # Re-export BatchSizeError for backwards compatibility
 __all__ = [
     "BatchSizeError",
     "print",
+    "escape_no_tag",
     "empty_cache",
     "is_disk_full",
     "load_prompts",
@@ -407,7 +422,7 @@ def _load_prompts(specification: DatasetSpecification) -> list[str]:
                     "  2. List available configs: from datasets import get_dataset_config_names"
                 )
                 print(
-                    f"     get_dataset_config_names('{escape(str(specification.dataset))}')"
+                    f"     get_dataset_config_names('{escape_no_tag(specification.dataset)}')"
                 )
                 raise DatasetConfigError(
                     f"Dataset '{specification.dataset}' requires a config parameter. "
@@ -521,7 +536,7 @@ def _load_prompts(specification: DatasetSpecification) -> list[str]:
             print(f"[red]Column Not Found: {escape(str(specification.column))}[/]")
             print(f"[yellow]Dataset: {escape(str(specification.dataset))}[/]")
             print("[yellow]Available columns:[/]")
-            print(f"  {escape(str(list(dataset.column_names)))}")
+            print(f"  {escape_no_tag(list(dataset.column_names))}")
             raise DatasetConfigError(
                 f"Column '{specification.column}' not found in dataset '{specification.dataset}'. "
                 f"Available columns: {list(dataset.column_names)}"

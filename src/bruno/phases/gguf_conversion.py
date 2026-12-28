@@ -15,7 +15,7 @@ from huggingface_hub import HfApi
 from rich.markup import escape
 
 from ..config import Settings
-from ..utils import print
+from ..utils import escape_no_tag, print
 
 # Paths to llama.cpp tools, in the current folder
 LLAMA_CPP_DIR = Path("tools") / "llama.cpp"
@@ -204,7 +204,7 @@ def quantize_gguf(
         )
 
     print(
-        f"Quantizing to {escape(str(quant_type))}: [bold]{escape(str(Path(output_gguf).name))}[/]..."
+        f"Quantizing to {escape_no_tag(quant_type)}: [bold]{escape(str(Path(output_gguf).name))}[/]..."
     )
 
     cmd = [str(quantize_bin)]
@@ -214,7 +214,7 @@ def quantize_gguf(
 
     subprocess.run(cmd, check=True, capture_output=True, text=True)
     size_gb = Path(output_gguf).stat().st_size / (1024**3)
-    print(f"  {escape(str(quant_type))} created: {size_gb:.1f} GB")
+    print(f"  {escape_no_tag(quant_type)} created: {size_gb:.1f} GB")
 
     return output_gguf
 
@@ -297,7 +297,7 @@ def convert_and_quantize(
                 gguf_files.append(Path(result_path))
             except Exception as e:
                 print(
-                    f"[red]Failed to quantize {escape(str(quant_type))}: {escape(str(e))}[/]"
+                    f"[red]Failed to quantize {escape_no_tag(quant_type)}: {escape(str(e))}[/]"
                 )
                 failed.append(quant_type)
 
@@ -308,10 +308,10 @@ def convert_and_quantize(
     cleanup = settings.gguf_cleanup_f16 and "F16" not in settings.gguf_quantizations
     if cleanup and f16_path.exists():
         if failed:
-            print(f"Kept {escape(str(f16_path))} to make the missing files from")
+            print(f"Kept {escape_no_tag(f16_path)} to make the missing files from")
         else:
             f16_path.unlink()
-            print(f"Cleaned up F16 intermediate: {escape(str(f16_path.name))}")
+            print(f"Cleaned up F16 intermediate: {escape_no_tag(f16_path.name)}")
     elif f16_path.exists():
         gguf_files.insert(0, f16_path)
 
@@ -463,7 +463,7 @@ def upload_gguf_files(
         # Upload GGUF files
         print(f"Uploading {len(gguf_files)} GGUF files...")
         for gguf_file in gguf_files:
-            print(f"  Uploading {escape(str(gguf_file.name))}...")
+            print(f"  Uploading {escape_no_tag(gguf_file.name)}...")
             api.upload_file(
                 path_or_fileobj=str(gguf_file),
                 path_in_repo=gguf_file.name,

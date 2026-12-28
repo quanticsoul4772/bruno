@@ -26,7 +26,7 @@ from transformers import (
 )
 
 from .logging import get_logger
-from .utils import empty_cache
+from .utils import empty_cache, escape_no_tag
 from .utils import print as rich_print
 
 logger = get_logger(__name__)
@@ -162,7 +162,7 @@ class BrunoChat:
             rich_print()
             rich_print("[bold]Solutions:[/]")
             rich_print(
-                f"  1. Restart with 4-bit: [cyan]bruno chat --model {escape(str(model_name))} --4bit[/]"
+                f"  1. Restart with 4-bit: [cyan]bruno chat --model {escape_no_tag(model_name)} --4bit[/]"
             )
             rich_print(
                 "  2. Use smaller model: [cyan]bruno chat --model Qwen/Qwen2.5-1.5B[/]"
@@ -266,7 +266,7 @@ class BrunoChat:
         except torch.cuda.OutOfMemoryError as e:
             rich_print(f"\n[red]GPU out of memory: {escape(str(e))}[/]")
             rich_print(
-                f"[yellow]Try: bruno chat --model {escape(str(self.model_name))} --4bit[/]"
+                f"[yellow]Try: bruno chat --model {escape_no_tag(self.model_name)} --4bit[/]"
             )
             empty_cache()
             return "[ERROR: OOM]"

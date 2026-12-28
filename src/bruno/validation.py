@@ -25,7 +25,7 @@ from rich.markup import escape
 from .error_tracker import record_suppressed_error
 from .exceptions import ValidationFileError
 from .logging import get_logger
-from .utils import empty_cache, is_disk_full, print
+from .utils import empty_cache, escape_no_tag, is_disk_full, print
 
 logger = get_logger(__name__)
 
@@ -345,7 +345,7 @@ class ValidationReport:
             print("[red]Corrupted File: Invalid JSON[/]")
             print(f"[yellow]Path: {escape(str(path))}[/]")
             print(f"[yellow]Error at line {e.lineno}, column {e.colno}:[/]")
-            print(f"  {escape(str(e.msg))}")
+            print(f"  {escape_no_tag(e.msg)}")
             print("[yellow]Solutions:[/]")
             print("  1. File may be corrupted - restore from backup")
             print("  2. Regenerate validation report")
@@ -473,7 +473,7 @@ class MMLUEvaluator:
 
         except Exception as e:
             print(
-                f"[yellow]Warning: Failed to load MMLU category {escape(str(category))}: {escape(str(e))}[/]"
+                f"[yellow]Warning: Failed to load MMLU category {escape_no_tag(category)}: {escape(str(e))}[/]"
             )
             # Don't try again, so that both models get the same categories.
             self._datasets[category] = []
@@ -839,7 +839,7 @@ class AbliterationValidator:
             return
         print(f"  MMLU average: {metrics.mmlu_average:.1%}")
         for cat, acc in metrics.mmlu_scores.items():
-            print(f"    - {escape(str(cat))}: {acc:.1%}")
+            print(f"    - {escape_no_tag(cat)}: {acc:.1%}")
         if metrics.mmlu_unreadable > 0:
             print(
                 f"    [yellow]{metrics.mmlu_unreadable} of {metrics.mmlu_questions} "

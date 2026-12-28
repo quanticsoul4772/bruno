@@ -8,18 +8,21 @@ that is printed without escape() can lose text or end the program.
 """
 
 import ast
+import re
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 from datasets.exceptions import DatasetNotFoundError
+from rich.markup import escape
 
 from bruno.config import DatasetSpecification, Settings
 from bruno.config_verify import log_effective_settings, print_config_summary
 from bruno.errors import print_error, print_warning
 from bruno.exceptions import DatasetError
 from bruno.phases import save_model_local
-from bruno.utils import load_prompts
+from bruno.utils import escape_no_tag, load_prompts
+from bruno.utils import print as show
 
 SOURCE = Path(__file__).parents[2] / "src" / "bruno"
 
@@ -28,6 +31,10 @@ NOT_CHECKED = {"vast.py"}
 
 # Settings that hold text of the user.
 TEXT_SETTINGS = {"model", "evaluate_model", "study_name", "dataset", "split", "column"}
+
+# The two functions that escape text, and what Rich reads as a tag.
+ESCAPES = ("escape", "escape_no_tag")
+TAG = re.compile(r"\[[a-z#/@][^\[]*?]")
 
 
 def squeeze(text: str) -> str:
@@ -63,7 +70,7 @@ def unescaped(source: str, path: Path) -> list[str]:
         if isinstance(node, ast.ExceptHandler) and node.name:
             caught = caught | {node.name}
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-            if node.func.id == "escape":
+            if node.func.id in ESCAPES:
                 return
             printing = printing or node.func.id in names
         if printing and isinstance(node, ast.FormattedValue):
@@ -86,13 +93,49 @@ def unescaped(source: str, path: Path) -> list[str]:
     return found
 
 
-@pytest.mark.parametrize(
-    "path",
-    sorted(path for path in SOURCE.rglob("*.py") if path.name not in NOT_CHECKED),
-    ids=lambda path: path.relative_to(SOURCE).as_posix(),
-)
+def misplaced(source: str, path: Path) -> list[str]:
+    """Return the escaped values whose function does not fit what follows them.
+
+    escape() belongs where a tag follows directly, escape_no_tag() elsewhere.
+    """
+    found = []
+    for string in ast.walk(ast.parse(source)):
+        if not isinstance(string, ast.JoinedStr):
+            continue
+        for value, after in zip(string.values, [*string.values[1:], None]):
+            if not isinstance(value, ast.FormattedValue):
+                continue
+            call = value.value
+            if not (
+                isinstance(call, ast.Call)
+                and isinstance(call.func, ast.Name)
+                and call.func.id in ESCAPES
+            ):
+                continue
+            tag = isinstance(after, ast.Constant) and bool(TAG.match(after.value))
+            if tag != (call.func.id == "escape"):
+                state = "a tag" if tag else "no tag"
+                text = f"{ast.unparse(call)} has {state} after it"
+                found.append((value.lineno, f"{path.name}:{value.lineno}: {text}"))
+    return [message for _, message in sorted(found)]
+
+
+CHECKED = sorted(path for path in SOURCE.rglob("*.py") if path.name not in NOT_CHECKED)
+
+
+def source_name(path: Path) -> str:
+    """Return the name of a source file as the tests show it."""
+    return path.relative_to(SOURCE).as_posix()
+
+
+@pytest.mark.parametrize("path", CHECKED, ids=source_name)
 def test_errors_and_text_settings_are_escaped(path):
     assert unescaped(path.read_text(encoding="utf-8"), path) == []
+
+
+@pytest.mark.parametrize("path", CHECKED, ids=source_name)
+def test_escaped_values_fit_what_follows(path):
+    assert misplaced(path.read_text(encoding="utf-8"), path) == []
 
 
 def test_the_check_finds_what_is_not_escaped():
@@ -109,6 +152,18 @@ def test_the_check_finds_what_is_not_escaped():
         "sample.py:5: error",
         "sample.py:5: error",
         "sample.py:6: settings.model",
+    ]
+
+
+def test_the_check_finds_the_function_that_does_not_fit():
+    source = (
+        'show(f"[b]{escape(a)}[/] {escape(b)} {escape_no_tag(c)}[/] {escape_no_tag(d)}")\n'
+        'text = f"{escape(e)}"\n'
+    )
+    assert misplaced(source, Path("sample.py")) == [
+        "sample.py:1: escape(b) has no tag after it",
+        "sample.py:1: escape_no_tag(c) has a tag after it",
+        "sample.py:2: escape(e) has no tag after it",
     ]
 
 
@@ -174,3 +229,36 @@ def test_issue_of_a_warning(capsys):
         operation="Warm-Start", issue="no profile for 'a[/b]'", recommendation="none"
     )
     assert "Issue:noprofilefor'a[/b]'" in printed(capsys)
+
+
+@pytest.mark.parametrize(
+    "text", ["C:\\models\\run\\", "org/a[/b]", "list[int]", "a\\[b]", "[/x]\\"]
+)
+def test_escaped_text_is_shown_as_it_is(capsys, text):
+    show(f"{escape_no_tag(text)}")
+    show(f"{escape_no_tag(text)} and more")
+    show(f"[bold]{escape(text)}[/]")
+    assert capsys.readouterr().out.splitlines() == [text, f"{text} and more", text]
+
+
+def test_model_that_ends_with_a_backslash(capsys):
+    settings = Settings(model="C:\\models\\run\\")
+    log_effective_settings(settings)
+    print_config_summary(settings)
+    lines = capsys.readouterr().out.splitlines()
+    assert "  * Model: C:\\models\\run\\" in lines
+    assert "  model: C:\\models\\run\\" in lines
+
+
+def test_error_texts_that_end_with_a_backslash(capsys):
+    print_error(
+        operation="Probe",
+        reason="cannot read C:\\run\\",
+        impact="none",
+        solutions=["look at C:\\run\\"],
+        context={"folder": "C:\\run\\"},
+    )
+    lines = capsys.readouterr().out.splitlines()
+    assert "Reason: cannot read C:\\run\\" in lines
+    assert "  1. look at C:\\run\\" in lines
+    assert "  - folder: C:\\run\\" in lines

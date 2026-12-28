@@ -114,6 +114,7 @@ from .phases import (
 from .transfer import detect_model_family
 from .utils import (
     empty_cache,
+    escape_no_tag,
     format_duration,
     get_gpu_memory_info,
     get_readme_intro,
@@ -335,7 +336,7 @@ def run():
                 if batch_size == 1:
                     # Unrecoverable runtime error
                     raise
-                print(f"[red]Failed[/] ({escape(str(error))})")
+                print(f"[red]Failed[/] ({escape_no_tag(error)})")
                 break
             except KeyboardInterrupt:
                 # CRITICAL: Always let user interrupt
@@ -344,7 +345,7 @@ def run():
                 # Unexpected error - reraise if batch_size=1, otherwise break
                 if batch_size == 1:
                     raise
-                print(f"[red]Failed[/] ({escape(str(error))})")
+                print(f"[red]Failed[/] ({escape_no_tag(error)})")
                 break
 
             response_lengths = [
@@ -1870,7 +1871,7 @@ def run():
                         )
                         email = user.get("email", "no email found")
                         print(
-                            f"Logged in as [bold]{escape(str(fullname))} ({escape(str(email))})[/]"
+                            f"Logged in as [bold]{escape_no_tag(fullname)} ({escape_no_tag(email)})[/]"
                         )
 
                         repo_id = questionary.text(

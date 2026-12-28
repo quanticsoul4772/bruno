@@ -17,7 +17,7 @@ from rich.markup import escape
 
 from .config import hide_password
 from .logging import get_logger
-from .utils import print
+from .utils import escape_no_tag, print
 
 if TYPE_CHECKING:
     from .config import Settings
@@ -42,7 +42,7 @@ def log_config_status() -> bool:
     config_path = Path.cwd() / CONFIG_FILE_NAME
 
     if config_path.exists():
-        print(f"[green]Configuration loaded from:[/] {escape(str(config_path))}")
+        print(f"[green]Configuration loaded from:[/] {escape_no_tag(config_path)}")
         logger.info(f"Config file loaded from {config_path}")
         return True
     else:
@@ -73,7 +73,7 @@ def log_effective_settings(settings: "Settings") -> None:
     # Core settings - use str() to handle mock objects in tests
     print(f"  * Model: [bold]{escape(str(settings.model))}[/]")
     print(f"  * Trials: {str(settings.n_trials)}")
-    print(f"  * Study: {escape(str(settings.study_name))}")
+    print(f"  * Study: {escape_no_tag(settings.study_name)}")
     print(f"  * KL divergence limit: {str(settings.max_kl_divergence)}")
 
     # Feature flags - these are the ones that caused silent failures
@@ -249,10 +249,10 @@ def print_config_summary(settings: "Settings") -> None:
 
     # Core settings
     print("[bold]Core Settings:[/bold]")
-    print(f"  model: {escape(str(settings.model))}")
+    print(f"  model: {escape_no_tag(settings.model)}")
     print(f"  n_trials: {settings.n_trials}")
-    print(f"  study_name: {escape(str(settings.study_name))}")
-    print(f"  storage: {escape(str(hide_password(settings.storage)))}")
+    print(f"  study_name: {escape_no_tag(settings.study_name)}")
+    print(f"  storage: {escape_no_tag(hide_password(settings.storage))}")
     print(f"  batch_size: {settings.batch_size} (0 = auto)")
     print(f"  max_batch_size: {settings.max_batch_size}")
     print(f"  max_kl_divergence: {settings.max_kl_divergence}")
@@ -311,17 +311,17 @@ def print_config_summary(settings: "Settings") -> None:
     # Datasets
     print("[bold]Datasets:[/bold]")
     print(
-        f"  good_prompts: {escape(str(settings.good_prompts.dataset))} {escape(f'[{settings.good_prompts.split}]')}"
+        f"  good_prompts: {escape_no_tag(settings.good_prompts.dataset)} {escape_no_tag(f'[{settings.good_prompts.split}]')}"
     )
     print(
-        f"  bad_prompts: {escape(str(settings.bad_prompts.dataset))} {escape(f'[{settings.bad_prompts.split}]')}"
+        f"  bad_prompts: {escape_no_tag(settings.bad_prompts.dataset)} {escape_no_tag(f'[{settings.bad_prompts.split}]')}"
     )
     if settings.orthogonalize_directions:
         print(
-            f"  unhelpfulness_prompts: {escape(str(settings.unhelpfulness_prompts.dataset))}"
+            f"  unhelpfulness_prompts: {escape_no_tag(settings.unhelpfulness_prompts.dataset)}"
         )
         if settings.unhelpfulness_prompts.config:
-            print(f"    config: {escape(str(settings.unhelpfulness_prompts.config))}")
+            print(f"    config: {escape_no_tag(settings.unhelpfulness_prompts.config)}")
     print()
 
     print("=" * 50)

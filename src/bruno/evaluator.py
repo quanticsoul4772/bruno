@@ -14,7 +14,7 @@ from .config import Settings
 from .error_tracker import record_suppressed_error
 from .logging import get_logger
 from .model import Model
-from .utils import load_prompts, print
+from .utils import escape_no_tag, load_prompts, print
 
 logger = get_logger(__name__)
 
@@ -52,7 +52,7 @@ class NeuralRefusalDetector:
         self.threshold = threshold
         self.batch_size = batch_size
 
-        print(f"  * Loading neural refusal detector ({escape(str(model_name))})...")
+        print(f"  * Loading neural refusal detector ({escape_no_tag(model_name)})...")
 
         self.classifier: "Pipeline" = pipeline(
             "zero-shot-classification",
@@ -276,7 +276,7 @@ class Evaluator:
                 self.neural_detector = None
             except ImportError as e:
                 print(
-                    f"[yellow]Warning: Neural refusal detector unavailable ({escape(str(e))}). "
+                    f"[yellow]Warning: Neural refusal detector unavailable ({escape_no_tag(e)}). "
                     "Falling back to string matching only.[/]"
                 )
                 self.neural_detector = None
@@ -287,7 +287,7 @@ class Evaluator:
                 # Model-specific errors (loading, inference)
                 logger.warning(f"Neural detector initialization failed: {e}")
                 print(
-                    f"[yellow]Warning: Failed to initialize neural refusal detector: {escape(str(e))}. "
+                    f"[yellow]Warning: Failed to initialize neural refusal detector: {escape_no_tag(e)}. "
                     "Falling back to string matching only.[/]"
                 )
                 self.neural_detector = None
@@ -303,7 +303,7 @@ class Evaluator:
                 )
                 logger.error(f"Unexpected error initializing neural detector: {e}")
                 print(
-                    f"[red]Unexpected error initializing neural detector: {escape(str(e))}. "
+                    f"[red]Unexpected error initializing neural detector: {escape_no_tag(e)}. "
                     "This may indicate a serious issue.[/]"
                 )
                 # Don't silently continue on unexpected errors - re-raise

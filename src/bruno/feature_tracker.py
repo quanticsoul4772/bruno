@@ -4,8 +4,6 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional
 
-from rich.markup import escape
-
 from .logging import get_logger
 
 logger = get_logger(__name__)
@@ -133,6 +131,7 @@ class FeatureTracker:
 
     def print_status(self):
         """Print formatted feature status report."""
+        from .utils import escape_no_tag
         from .utils import print as rich_print
 
         rich_print("\n[bold]Advanced Features Status:[/]")
@@ -153,7 +152,7 @@ class FeatureTracker:
             rich_print("\n[yellow]Failed Features (using fallback):[/]")
             for feature in failed:
                 rich_print(f"  - {feature.display_name}")
-                rich_print(f"    Reason: {escape(str(feature.failure_reason))}")
+                rich_print(f"    Reason: {escape_no_tag(feature.failure_reason)}")
                 rich_print(f"    Impact: {feature.impact}")
                 if feature.fallback:
                     rich_print(f"    Using: {feature.fallback}")
@@ -166,7 +165,7 @@ class FeatureTracker:
             rich_print("\n[dim]Unavailable Features:[/]")
             for feature in unavailable:
                 rich_print(
-                    f"  - {feature.display_name}: {escape(str(feature.failure_reason))}"
+                    f"  - {feature.display_name}: {escape_no_tag(feature.failure_reason)}"
                 )
 
         # Disabled features
