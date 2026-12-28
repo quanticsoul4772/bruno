@@ -100,9 +100,11 @@ from .phases import (
     build_protected_basis,
     create_study,
     enqueue_warm_start_trials,
+    explain_database_error,
     extract_helpfulness_direction,
     extract_refusal_directions,
     extract_sacred_directions,
+    get_database_error,
     load_datasets,
     protect_directions,
     run_optimization,
@@ -2099,6 +2101,11 @@ def main():
                     if str(cause) not in message:
                         message += str(cause)
                         print(f"[dim]{type(cause).__name__}: {escape(str(cause))}[/]")
+            sys.exit(1)
+        elif (database_error := get_database_error([error, *causes])) is not None:
+            # After an error of the study database, Optuna can raise one of its own.
+            print()
+            print(f"[red]Error: {escape(explain_database_error(database_error))}[/]")
             sys.exit(1)
         else:
             raise
