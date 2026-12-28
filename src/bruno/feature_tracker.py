@@ -131,6 +131,7 @@ class FeatureTracker:
 
     def print_status(self):
         """Print formatted feature status report."""
+        from .utils import escape_no_tag
         from .utils import print as rich_print
 
         rich_print("\n[bold]Advanced Features Status:[/]")
@@ -151,7 +152,7 @@ class FeatureTracker:
             rich_print("\n[yellow]Failed Features (using fallback):[/]")
             for feature in failed:
                 rich_print(f"  - {feature.display_name}")
-                rich_print(f"    Reason: {feature.failure_reason}")
+                rich_print(f"    Reason: {escape_no_tag(feature.failure_reason)}")
                 rich_print(f"    Impact: {feature.impact}")
                 if feature.fallback:
                     rich_print(f"    Using: {feature.fallback}")
@@ -163,7 +164,9 @@ class FeatureTracker:
         if unavailable:
             rich_print("\n[dim]Unavailable Features:[/]")
             for feature in unavailable:
-                rich_print(f"  - {feature.display_name}: {feature.failure_reason}")
+                rich_print(
+                    f"  - {feature.display_name}: {escape_no_tag(feature.failure_reason)}"
+                )
 
         # Disabled features
         disabled = [

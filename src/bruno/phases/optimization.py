@@ -284,7 +284,9 @@ def enqueue_warm_start_trials(
     profile = get_model_profile(settings.model, settings.model_family)
 
     print()
-    print(f"[cyan]Warm-start enabled for model family: [bold]{family}[/][/]")
+    print(
+        f"[cyan]Warm-start enabled for model family: [bold]{escape(str(family))}[/][/]"
+    )
     if profile:
         print(f"  * Profile: {profile.description}")
         print(

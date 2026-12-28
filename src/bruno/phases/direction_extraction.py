@@ -23,7 +23,7 @@ from ..error_tracker import record_suppressed_error
 from ..exceptions import ResidualExtractionError
 from ..logging import get_logger
 from ..model import Model, SacredDirectionResult, project_out_protected
-from ..utils import empty_cache, get_gpu_memory_info, print
+from ..utils import empty_cache, escape_no_tag, get_gpu_memory_info, print
 
 logger = get_logger(__name__)
 
@@ -335,7 +335,7 @@ def extract_sacred_directions(
 
     except Exception as e:
         print(
-            f"[yellow]Warning: Failed to load sacred prompts: {e}. "
+            f"[yellow]Warning: Failed to load sacred prompts: {escape_no_tag(e)}. "
             f"Skipping sacred direction preservation.[/yellow]"
         )
         record_suppressed_error(

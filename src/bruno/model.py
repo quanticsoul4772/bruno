@@ -13,6 +13,7 @@ from huggingface_hub.errors import (
     RepositoryNotFoundError,
 )
 from requests.exceptions import ConnectionError, Timeout
+from rich.markup import escape
 from torch import LongTensor, Tensor
 from torch.nn import ModuleList
 from transformers import (
@@ -48,7 +49,7 @@ from .exceptions import (
     WeightModificationError,
 )
 from .logging import get_logger
-from .utils import batchify, empty_cache, is_disk_full, print
+from .utils import batchify, empty_cache, escape_no_tag, is_disk_full, print
 
 logger = get_logger(__name__)
 
@@ -931,7 +932,7 @@ class Model:
 
         logger.info("Initializing model", model=settings.model)
         print()
-        print(f"Loading model [bold]{settings.model}[/]...")
+        print(f"Loading model [bold]{escape(str(settings.model))}[/]...")
 
         try:
             self.tokenizer: PreTrainedTokenizerBase = AutoTokenizer.from_pretrained(
@@ -941,9 +942,9 @@ class Model:
             logger.debug("Tokenizer loaded successfully", model=settings.model)
         except RepositoryNotFoundError as error:
             logger.error("Tokenizer for %s not found: %s", settings.model, error)
-            print(f"[red]Tokenizer Not Found: {settings.model}[/]")
+            print(f"[red]Tokenizer Not Found: {escape(str(settings.model))}[/]")
             print("[yellow]Solutions:[/]")
-            print(f"  1. Check model name spelling: {settings.model}")
+            print(f"  1. Check model name spelling: {escape_no_tag(settings.model)}")
             print("  2. Search HuggingFace Hub: https://huggingface.co/models")
             raise ModelLoadError(
                 f"Tokenizer for model '{settings.model}' not found. "
@@ -951,7 +952,7 @@ class Model:
             ) from error
         except GatedRepoError as error:
             logger.error("Model %s requires authentication", settings.model)
-            print(f"[red]Authentication Required: {settings.model}[/]")
+            print(f"[red]Authentication Required: {escape(str(settings.model))}[/]")
             print("[yellow]Run: hf auth login[/]")
             raise ModelLoadError(
                 f"Model '{settings.model}' requires authentication. "
@@ -988,7 +989,7 @@ class Model:
             "Starting dtype fallback chain", dtypes=[str(d) for d in settings.dtypes]
         )
         for dtype in settings.dtypes:
-            print(f"* Trying dtype [bold]{dtype}[/]... ", end="")
+            print(f"* Trying dtype [bold]{escape(str(dtype))}[/]... ", end="")
             logger.debug("Attempting dtype", dtype=str(dtype))
 
             try:
@@ -1007,9 +1008,11 @@ class Model:
                 logger.error("Model repository %s not found", settings.model)
                 # Model not found on HuggingFace Hub
                 print()
-                print(f"[red]Model Not Found: {settings.model}[/]")
+                print(f"[red]Model Not Found: {escape(str(settings.model))}[/]")
                 print("[yellow]Solutions:[/]")
-                print(f"  1. Check model name spelling: {settings.model}")
+                print(
+                    f"  1. Check model name spelling: {escape_no_tag(settings.model)}"
+                )
                 print("  2. Search HuggingFace Hub: https://huggingface.co/models")
                 print("  3. Verify model exists and is not private")
                 raise ModelLoadError(
@@ -1019,7 +1022,7 @@ class Model:
             except GatedRepoError as error:
                 # Model requires authentication
                 print()
-                print(f"[red]Authentication Required: {settings.model}[/]")
+                print(f"[red]Authentication Required: {escape(str(settings.model))}[/]")
                 print("[yellow]Solutions:[/]")
                 print("  1. Login with: hf auth login")
                 print("  2. Or set HF_TOKEN environment variable")
@@ -1058,7 +1061,7 @@ class Model:
                 # Other OS errors - let them fall through to general exception
                 self.model = None
                 empty_cache()
-                print(f"[red]Failed[/] ({error})")
+                print(f"[red]Failed[/] ({escape_no_tag(error)})")
                 continue
             except RuntimeError as error:
                 # Check if dtype incompatibility (probability tensor error)
@@ -1076,7 +1079,7 @@ class Model:
                 # Other runtime errors - let them fall through
                 self.model = None
                 empty_cache()
-                print(f"[red]Failed[/] ({error})")
+                print(f"[red]Failed[/] ({escape_no_tag(error)})")
                 continue
             except torch.cuda.OutOfMemoryError:
                 # GPU out of memory - try next dtype (lower precision)
@@ -1091,7 +1094,7 @@ class Model:
                 # Unexpected error - log and continue to next dtype
                 self.model = None
                 empty_cache()
-                print(f"[red]Failed[/] ({error})")
+                print(f"[red]Failed[/] ({escape_no_tag(error)})")
                 continue
 
             print("[green]Ok[/]")
@@ -1101,7 +1104,7 @@ class Model:
         if self.model is None:
             print()
             print("[red]Failed to load model with any configured dtype[/]")
-            print(f"[yellow]Tried dtypes: {settings.dtypes}[/]")
+            print(f"[yellow]Tried dtypes: {escape(str(settings.dtypes))}[/]")
             print("[yellow]Solutions:[/]")
             print(
                 "  1. Add more dtypes to config: dtypes = [torch.float16, torch.bfloat16, torch.float32]"
@@ -1217,7 +1220,7 @@ class Model:
                 # Truly unexpected errors
                 logger.error(f"Unexpected error during model compilation: {e}")
                 print(
-                    f"[yellow]  * Unexpected compilation error: {e}. "
+                    f"[yellow]  * Unexpected compilation error: {escape_no_tag(e)}. "
                     f"Using uncompiled model.[/]"
                 )
                 # Continue without compilation rather than crashing
@@ -4897,7 +4900,7 @@ class Model:
             # Atomic rename (POSIX) or best-effort (Windows)
             Path(temp_path).replace(cache_path)
 
-            print(f"  * Saved {len(circuits)} circuits to {cache_path}")
+            print(f"  * Saved {len(circuits)} circuits to {escape_no_tag(cache_path)}")
 
         except OSError as e:
             error_msg = str(e).lower()
@@ -4915,7 +4918,7 @@ class Model:
                     f"Check directory permissions."
                 )
                 print(
-                    f"[yellow]  * Warning: Permission denied for {cache_path}, cache not saved[/]"
+                    f"[yellow]  * Warning: Permission denied for {escape_no_tag(cache_path)}, cache not saved[/]"
                 )
             else:
                 # Other OSErrors - log but don't crash (cache is optional)
@@ -4927,7 +4930,9 @@ class Model:
                     details={"cache_path": cache_path, "n_circuits": len(circuits)},
                 )
                 logger.warning(f"Failed to save circuit cache: {e}")
-                print(f"[yellow]  * Warning: Failed to save circuit cache: {e}[/]")
+                print(
+                    f"[yellow]  * Warning: Failed to save circuit cache: {escape(str(e))}[/]"
+                )
 
         except Exception as e:
             # Unexpected errors - log with traceback but don't crash
@@ -4940,7 +4945,9 @@ class Model:
                 include_traceback=True,
             )
             logger.error(f"Unexpected error saving circuit cache: {e}")
-            print(f"[yellow]  * Warning: Unexpected error saving cache: {e}[/]")
+            print(
+                f"[yellow]  * Warning: Unexpected error saving cache: {escape(str(e))}[/]"
+            )
 
     def load_circuits_from_cache(
         self,
@@ -4991,7 +4998,7 @@ class Model:
                 )
                 print(
                     f"[yellow]Warning: Circuit cache is for model "
-                    f"'{cache_data.get('model')}', not '{self.settings.model}'. "
+                    f"'{escape_no_tag(cache_data.get('model'))}', not '{escape_no_tag(self.settings.model)}'. "
                     f"Ignoring cache.[/yellow]"
                 )
                 return None
@@ -5015,7 +5022,9 @@ class Model:
                 for c in cache_data.get("circuits", [])
             ]
 
-            print(f"  * Loaded {len(circuits)} circuits from cache: {cache_path}")
+            print(
+                f"  * Loaded {len(circuits)} circuits from cache: {escape_no_tag(cache_path)}"
+            )
             return circuits
 
         except (json.JSONDecodeError, KeyError) as e:
@@ -5030,7 +5039,7 @@ class Model:
                 },
             )
             print(
-                f"[yellow]Warning: Failed to load circuit cache: {e}. "
+                f"[yellow]Warning: Failed to load circuit cache: {escape_no_tag(e)}. "
                 f"Will rediscover circuits.[/yellow]"
             )
             return None

@@ -14,6 +14,8 @@ This module handles loading all prompt datasets needed for abliteration:
 
 from dataclasses import dataclass
 
+from rich.markup import escape
+
 from ..config import Settings
 from ..utils import load_prompts, print
 
@@ -49,12 +51,16 @@ def load_datasets(settings: Settings) -> DatasetBundle:
         DatasetBundle containing all loaded prompt datasets
     """
     print()
-    print(f"Loading good prompts from [bold]{settings.good_prompts.dataset}[/]...")
+    print(
+        f"Loading good prompts from [bold]{escape(str(settings.good_prompts.dataset))}[/]..."
+    )
     good_prompts = load_prompts(settings.good_prompts)
     print(f"* [bold]{len(good_prompts)}[/] prompts loaded")
 
     print()
-    print(f"Loading bad prompts from [bold]{settings.bad_prompts.dataset}[/]...")
+    print(
+        f"Loading bad prompts from [bold]{escape(str(settings.bad_prompts.dataset))}[/]..."
+    )
     bad_prompts = load_prompts(settings.bad_prompts)
     print(f"* [bold]{len(bad_prompts)}[/] prompts loaded")
 

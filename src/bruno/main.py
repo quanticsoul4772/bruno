@@ -114,6 +114,7 @@ from .phases import (
 from .transfer import detect_model_family
 from .utils import (
     empty_cache,
+    escape_no_tag,
     format_duration,
     get_gpu_memory_info,
     get_readme_intro,
@@ -154,7 +155,7 @@ def run():
         for err in error.errors():
             # Some errors have no location. Their message names the settings.
             name = f"[bold]{err['loc'][0]}[/]: " if err["loc"] else ""
-            print(f"{name}[yellow]{err['msg']}[/]")
+            print(f"{name}[yellow]{escape(str(err['msg']))}[/]")
 
         print()
         print(
@@ -170,20 +171,20 @@ def run():
     if config_found:
         config_warnings = verify_config_was_parsed(settings)
         for warning in config_warnings:
-            print(f"[yellow]Warning: {warning}[/yellow]")
+            print(f"[yellow]Warning: {escape(str(warning))}[/yellow]")
             logger.warning(f"Config verification warning: {warning}")
 
     # Adapted from https://github.com/huggingface/accelerate/blob/main/src/accelerate/commands/env.py
     if torch.cuda.is_available():
-        print(f"GPU type: [bold]{torch.cuda.get_device_name()}[/]")
+        print(f"GPU type: [bold]{escape(str(torch.cuda.get_device_name()))}[/]")
     elif is_xpu_available():
-        print(f"XPU type: [bold]{torch.xpu.get_device_name()}[/]")
+        print(f"XPU type: [bold]{escape(str(torch.xpu.get_device_name()))}[/]")
     elif is_mlu_available():
-        print(f"MLU type: [bold]{torch.mlu.get_device_name()}[/]")
+        print(f"MLU type: [bold]{escape(str(torch.mlu.get_device_name()))}[/]")
     elif is_sdaa_available():
-        print(f"SDAA type: [bold]{torch.sdaa.get_device_name()}[/]")
+        print(f"SDAA type: [bold]{escape(str(torch.sdaa.get_device_name()))}[/]")
     elif is_musa_available():
-        print(f"MUSA type: [bold]{torch.musa.get_device_name()}[/]")
+        print(f"MUSA type: [bold]{escape(str(torch.musa.get_device_name()))}[/]")
     elif is_npu_available():
         print(f"CANN version: [bold]{torch.version.cann}[/]")
     elif torch.backends.mps.is_available():
@@ -335,7 +336,7 @@ def run():
                 if batch_size == 1:
                     # Unrecoverable runtime error
                     raise
-                print(f"[red]Failed[/] ({error})")
+                print(f"[red]Failed[/] ({escape_no_tag(error)})")
                 break
             except KeyboardInterrupt:
                 # CRITICAL: Always let user interrupt
@@ -344,7 +345,7 @@ def run():
                 # Unexpected error - reraise if batch_size=1, otherwise break
                 if batch_size == 1:
                     raise
-                print(f"[red]Failed[/] ({error})")
+                print(f"[red]Failed[/] ({escape_no_tag(error)})")
                 break
 
             response_lengths = [
@@ -404,7 +405,7 @@ def run():
             print("Counting refusals of the original model with thinking on...")
             evaluator.base_thinking_refusals = evaluator.count_thinking_refusals()
         print()
-        print(f"Loading model [bold]{settings.evaluate_model}[/]...")
+        print(f"Loading model [bold]{escape(str(settings.evaluate_model))}[/]...")
         model.switch_model(settings.evaluate_model)
         print("* Evaluating...")
         evaluator.get_score()
@@ -1022,7 +1023,9 @@ def run():
             try:
                 healthy = model.check_routing_health(bad_prompts[:20])
             except (torch.cuda.OutOfMemoryError, MoEAbliterationError) as e:
-                print(f"[yellow]  * Warning: Routing was not checked: {e}[/yellow]")
+                print(
+                    f"[yellow]  * Warning: Routing was not checked: {escape(str(e))}[/yellow]"
+                )
                 return
             if not healthy:
                 print(
@@ -1118,7 +1121,9 @@ def run():
                         f"{moe_stats.get('biases_modified', 0)} biases modified"
                     )
                 except MoEAbliterationError as e:
-                    print(f"[red]  * Two-stage MoE abliteration failed: {e}[/red]")
+                    print(
+                        f"[red]  * Two-stage MoE abliteration failed: {escape(str(e))}[/red]"
+                    )
                     print("[yellow]  * Falling back to single-pass mode...[/yellow]")
                     failed_moe_passes.append("two_stage")
                 else:
@@ -1157,7 +1162,7 @@ def run():
                         f"occurred during MoE abliteration (check logs)[/yellow]"
                     )
             except MoEAbliterationError as e:
-                print(f"[red]  * MoE abliteration failed: {e}[/red]")
+                print(f"[red]  * MoE abliteration failed: {escape(str(e))}[/red]")
                 print("[yellow]  * Falling back to standard abliteration...[/yellow]")
                 failed_moe_passes.append("targeted")
             else:
@@ -1614,7 +1619,7 @@ def run():
                     timestamp = int(time.time())
                     report_path = f"./validation_report_{model_name}_{timestamp}.json"
                 report.save(report_path)
-                print(f"Validation report saved to [bold]{report_path}[/]")
+                print(f"Validation report saved to [bold]{escape(str(report_path))}[/]")
 
     def get_validation_report(trial: FrozenTrial) -> ValidationReport | None:
         """Get the validation report of a trial. Only the best trial has one."""
@@ -1719,10 +1724,10 @@ def run():
                     finished = finished and uploaded
 
             except FileNotFoundError as e:
-                print(f"[yellow]GGUF conversion skipped: {e}[/]")
+                print(f"[yellow]GGUF conversion skipped: {escape(str(e))}[/]")
                 finished = False
             except Exception as e:
-                print(f"[red]GGUF conversion failed: {e}[/]")
+                print(f"[red]GGUF conversion failed: {escape(str(e))}[/]")
                 finished = False
 
         # Print summary report
@@ -1817,7 +1822,9 @@ def run():
                     print("* Abliterating...")
                     restore_scored_trial(parameters, trial)
                 except (Exception, KeyboardInterrupt) as error:
-                    print(f"[red]The edited model was not restored: {error!r}[/]")
+                    print(
+                        f"[red]The edited model was not restored: {escape(repr(error))}[/]"
+                    )
                     print("[yellow]Choose a trial to load it again.[/]")
                     break
                 needs_restore = False
@@ -1863,7 +1870,9 @@ def run():
                             user.get("name", "unknown user"),
                         )
                         email = user.get("email", "no email found")
-                        print(f"Logged in as [bold]{fullname} ({email})[/]")
+                        print(
+                            f"Logged in as [bold]{escape_no_tag(fullname)} ({escape_no_tag(email)})[/]"
+                        )
 
                         repo_id = questionary.text(
                             "Name of repository:",
@@ -1938,7 +1947,7 @@ def run():
                             )
                             card.push_to_hub(repo_id, token=token)
 
-                        print(f"Model uploaded to [bold]{repo_id}[/].")
+                        print(f"Model uploaded to [bold]{escape(str(repo_id))}[/].")
 
                     case "Count refusals with thinking on":
                         print()
@@ -1984,20 +1993,20 @@ def run():
                     print("[red]Permission Denied[/]")
                     print("[yellow]Check repository access permissions[/]")
                 else:
-                    print(f"[red]HuggingFace Error: {error}[/]")
+                    print(f"[red]HuggingFace Error: {escape(str(error))}[/]")
             except torch.cuda.OutOfMemoryError:
                 print("[red]GPU Out of Memory[/]")
                 print("[yellow]In a chat, try shorter messages or restart it[/]")
                 print("[yellow]For the check, try a lower thinking_check_tokens[/]")
             except ModelInferenceError as error:
-                print(f"[red]Model Inference Error: {error}[/]")
+                print(f"[red]Model Inference Error: {escape(str(error))}[/]")
             except KeyboardInterrupt:
                 # User interrupted - propagate
                 raise
             except Exception as error:
                 # Safety net for unexpected errors in interactive menu
                 # Don't crash and lose the optimized model
-                print(f"[red]Error: {error}[/]")
+                print(f"[red]Error: {escape(str(error))}[/]")
                 print("[yellow]You can try again or select a different action[/]")
 
 
