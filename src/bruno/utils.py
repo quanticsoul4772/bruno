@@ -21,7 +21,7 @@ from accelerate.utils import (
     is_xpu_available,
 )
 from datasets import load_dataset, load_from_disk
-from datasets.exceptions import DatasetNotFoundError
+from datasets.exceptions import DatasetGenerationError, DatasetNotFoundError
 from optuna import Trial
 from requests import HTTPError
 from requests.exceptions import ConnectionError, Timeout
@@ -484,9 +484,10 @@ def _load_prompts(specification: DatasetSpecification) -> list[str]:
                     f"Try adding: --unhelpfulness-prompts.config <config_name>"
                 ) from e
             raise
-        except OSError as e:
-            # Check if disk space error
-            if is_disk_full(e):
+        except (OSError, DatasetGenerationError) as e:
+            # While datasets writes its cache, it wraps the error of the file system.
+            cause = e.__cause__ if isinstance(e, DatasetGenerationError) else e
+            if cause is not None and is_disk_full(cause):
                 print("[red]Insufficient Disk Space[/]")
                 print("[yellow]Solutions:[/]")
                 print("  1. Free up disk space")

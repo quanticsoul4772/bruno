@@ -9,11 +9,16 @@ and with errors that only carry a path or a model name containing the words
 """
 
 import errno
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 import torch
+from datasets.exceptions import DatasetGenerationError
 from safetensors import SafetensorError
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
+from transformers import PreTrainedTokenizerFast
 
 # A path that contains every word the old check looked for.
 TRAP_PATH = "/workspace/disk/storage"
@@ -309,3 +314,136 @@ class TestNoPlaceBlamesTheDiskWrongly:
         assert not says_disk_is_full(output), (
             f"{place} blamed the disk for {name}: {output}"
         )
+
+
+def generation_error(cause: BaseException | None) -> DatasetGenerationError:
+    """Build the error that datasets raises while it writes its cache."""
+    error = DatasetGenerationError("An error occurred while generating the dataset")
+    error.__cause__ = cause
+    return error
+
+
+def real_tokenizer() -> PreTrainedTokenizerFast:
+    return PreTrainedTokenizerFast(
+        tokenizer_object=Tokenizer(WordLevel({"a": 0}, unk_token="a"))
+    )
+
+
+def failing_tokenizer(error: BaseException) -> MagicMock:
+    tokenizer = MagicMock()
+    tokenizer.save_pretrained.side_effect = error
+    tokenizer.push_to_hub.side_effect = error
+    return tokenizer
+
+
+def fail_to_save_tokenizer(tokenizer, capsys, path) -> str:
+    """Return the output of save_model_local()."""
+    from bruno.phases import save_model_local
+
+    model = MagicMock()
+    model.tokenizer = tokenizer
+    assert save_model_local(model, str(path)) is False
+    return capsys.readouterr().out
+
+
+def fail_to_upload_tokenizer(error: BaseException, capsys) -> str:
+    """Return the output of upload_model_huggingface()."""
+    from bruno.phases import upload_model_huggingface
+
+    model = MagicMock()
+    model.tokenizer = failing_tokenizer(error)
+    settings = MagicMock()
+    settings.hf_upload = "org/model"
+    settings.hf_private = False
+    with patch("bruno.phases.model_saving.get_token", return_value="token"):
+        assert (
+            upload_model_huggingface(model, settings, MagicMock(), MagicMock()) is False
+        )
+    return capsys.readouterr().out
+
+
+class TestCacheOfDatasets:
+    """While datasets writes its cache, it wraps the error of the file system."""
+
+    @pytest.mark.parametrize("name", DISK_FULL_IDS)
+    def test_full_disk(self, capsys, name):
+        output = run_load_prompts(generation_error(DISK_FULL_ERRORS[name]), capsys)
+        assert says_disk_is_full(output)
+
+    @pytest.mark.parametrize("name", OTHER_IDS)
+    def test_other_error(self, capsys, name):
+        output = run_load_prompts(generation_error(OTHER_ERRORS[name]), capsys)
+        assert not says_disk_is_full(output)
+
+    def test_no_cause(self, capsys):
+        output = run_load_prompts(generation_error(None), capsys)
+        assert not says_disk_is_full(output)
+
+    def test_message(self):
+        from bruno.config import DatasetSpecification
+        from bruno.exceptions import DatasetError
+        from bruno.utils import load_prompts
+
+        error = generation_error(OSError(errno.ENOSPC, "No space left on device"))
+        with (
+            patch("bruno.utils.load_dataset", side_effect=error),
+            pytest.raises(DatasetError) as raised,
+        ):
+            load_prompts(
+                DatasetSpecification(
+                    dataset="org/prompts", split="train", column="text"
+                )
+            )
+        assert str(raised.value) == (
+            "Insufficient disk space to download dataset 'org/prompts'. "
+            "Free up space or use smaller split."
+        )
+
+
+class TestSavingTheTokenizer:
+    """For an error of the file system, tokenizers raises a plain Exception."""
+
+    @pytest.mark.skipif(not Path("/dev/full").exists(), reason="Requires /dev/full")
+    def test_real_full_disk(self, capsys, tmp_path):
+        (tmp_path / "tokenizer.json").symlink_to("/dev/full")
+        output = fail_to_save_tokenizer(real_tokenizer(), capsys, tmp_path)
+        assert says_disk_is_full(output)
+
+    def test_real_other_error(self, capsys, tmp_path):
+        """A folder is where the file should be."""
+        (tmp_path / "tokenizer.json").mkdir()
+        output = fail_to_save_tokenizer(real_tokenizer(), capsys, tmp_path)
+        assert "Failed to save model" in output
+        assert not says_disk_is_full(output)
+
+    def test_full_disk(self, capsys, tmp_path):
+        error = Exception("No space left on device (os error 28)")
+        output = fail_to_save_tokenizer(failing_tokenizer(error), capsys, tmp_path)
+        assert says_disk_is_full(output)
+
+    def test_unexpected_error(self, capsys, tmp_path):
+        """Only a plain Exception comes from tokenizers."""
+        error = RuntimeError("No space left on device")
+        with pytest.raises(RuntimeError) as raised:
+            fail_to_save_tokenizer(failing_tokenizer(error), capsys, tmp_path)
+        assert raised.value is error
+
+
+class TestUploadingTheTokenizer:
+    """The tokenizer is written to a temporary folder before the upload."""
+
+    def test_full_disk(self, capsys):
+        error = Exception("No space left on device (os error 28)")
+        output = fail_to_upload_tokenizer(error, capsys)
+        assert says_disk_is_full(output)
+        assert "Failed to upload" not in output
+
+    @pytest.mark.parametrize(
+        "error",
+        [Exception("Connection reset"), RuntimeError("No space left on device")],
+        ids=["network", "unexpected"],
+    )
+    def test_other_error(self, capsys, error):
+        output = fail_to_upload_tokenizer(error, capsys)
+        assert "Failed to upload to HuggingFace" in output
+        assert not says_disk_is_full(output)
