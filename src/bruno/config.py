@@ -1,15 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2025  Philipp Emanuel Weidmann <pew@worldwidemann.com>
 
+import math
 from typing import Dict, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 from pydantic_settings import (
     BaseSettings,
     PydanticBaseSettingsSource,
     SettingsConfigDict,
     TomlConfigSettingsSource,
 )
+
+from .exceptions import ConfigurationError
 
 
 def hide_password(storage: str | None) -> str | None:
@@ -25,6 +28,17 @@ def hide_password(storage: str | None) -> str | None:
     if "=" in kind:
         return "***"
     return f"{kind}:***" if colon else kind
+
+
+def refuse_nan(value: object) -> object:
+    """Refuse nan as a number and in a list of numbers.
+
+    Every comparison with nan is false, so it passes the range checks.
+    """
+    items = value if isinstance(value, list) else [value]
+    if any(isinstance(item, float) and math.isnan(item) for item in items):
+        raise ValueError("must be a number, not nan")
+    return value
 
 
 class DatasetSpecification(BaseModel):
@@ -54,6 +68,12 @@ class LayerRangeProfileConfig(BaseModel):
     weight_multiplier: float = Field(
         description="Multiplier applied to abliteration weights in this range"
     )
+
+    @field_validator("*")
+    @classmethod
+    def validate_not_nan(cls, v: object) -> object:
+        """Refuse nan in every number of a profile."""
+        return refuse_nan(v)
 
 
 class Settings(BaseSettings):
@@ -809,6 +829,15 @@ class Settings(BaseSettings):
     )
 
     # Pydantic validators for range validation
+    @field_validator("*")
+    @classmethod
+    def validate_not_nan(cls, v: object) -> object:
+        """Refuse nan in every setting.
+
+        This check is the first one, so its message is the one that is shown.
+        """
+        return refuse_nan(v)
+
     @field_validator("n_trials")
     @classmethod
     def validate_n_trials(cls, v: int) -> int:
@@ -929,7 +958,6 @@ class Settings(BaseSettings):
             raise ValueError("mpoa_max_scale must be greater than 0")
         return v
 
-    @model_validator(mode="after")
     def validate_mpoa_scale_range(self) -> "Settings":
         """Ensure mpoa_max_scale >= mpoa_min_scale."""
         if self.mpoa_max_scale < self.mpoa_min_scale:
@@ -1029,7 +1057,6 @@ class Settings(BaseSettings):
             raise ValueError("kl_divergence_tokens must be greater than 0")
         return v
 
-    @model_validator(mode="after")
     def validate_ensemble_weights(self) -> "Settings":
         """Ensure ensemble weights sum to approximately 1.0."""
         total = self.ensemble_weight_probe + self.ensemble_weight_pca
@@ -1041,7 +1068,6 @@ class Settings(BaseSettings):
             )
         return self
 
-    @model_validator(mode="after")
     def validate_layer_profiles(self) -> "Settings":
         """Validate layer range profiles have valid ranges."""
         for i, profile in enumerate(self.layer_range_profiles):
@@ -1064,6 +1090,34 @@ class Settings(BaseSettings):
                 )
         return self
 
+    @model_validator(mode="after")
+    def validate_combinations(self) -> "Settings":
+        """Run the checks over several settings and report every one that fails."""
+        errors = []
+        for check in (
+            self.validate_mpoa_scale_range,
+            self.validate_ensemble_weights,
+            self.validate_layer_profiles,
+        ):
+            try:
+                check()
+            except ValueError as error:
+                errors.append(error)
+        if errors:
+            raise ValidationError.from_exception_data(
+                type(self).__name__,
+                [
+                    {
+                        "type": "value_error",
+                        "loc": (),
+                        "input": None,
+                        "ctx": {"error": error},
+                    }
+                    for error in errors
+                ],
+            )
+        return self
+
     # "Model" refers to the Pydantic model of the settings class here,
     # not to the language model. The field must have this exact name.
     model_config = SettingsConfigDict(
@@ -1082,10 +1136,21 @@ class Settings(BaseSettings):
         dotenv_settings: PydanticBaseSettingsSource,
         file_secret_settings: PydanticBaseSettingsSource,
     ) -> tuple[PydanticBaseSettingsSource, ...]:
+        try:
+            toml_settings = TomlConfigSettingsSource(settings_cls)
+        except (OSError, ValueError) as error:
+            # A syntax error is a ValueError, and so is text that is not UTF-8.
+            file = settings_cls.model_config.get("toml_file")
+            reason = (
+                f"the file is not UTF-8 text ({error})"
+                if isinstance(error, UnicodeDecodeError)
+                else str(error)
+            )
+            raise ConfigurationError(f"Cannot read {file}: {reason}") from error
         return (
             init_settings,
             env_settings,
             dotenv_settings,
             file_secret_settings,
-            TomlConfigSettingsSource(settings_cls),
+            toml_settings,
         )
