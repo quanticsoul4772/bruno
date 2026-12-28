@@ -66,6 +66,21 @@ def test_settings_name_the_file_that_cannot_be_read(folder):
         Settings(model="org/tiny")
 
 
+@pytest.mark.parametrize("command", [[], ["abliterate"], ["show-config"]])
+def test_help_with_a_config_file_that_cannot_be_read(
+    monkeypatch, capsys, folder, command
+):
+    """The error recommends bruno -h, so that must work while the file is broken."""
+    (folder / "config.toml").write_text("n_trials = \n", encoding="utf-8")
+    monkeypatch.setattr("sys.argv", ["bruno", *command, "-h"])
+    with pytest.raises(SystemExit) as stopped:
+        cli(standalone_mode=False)
+    assert stopped.value.code == 0
+    output = capsys.readouterr().out
+    assert "usage: " in output
+    assert "--mpoa-min-scale" in output
+
+
 @pytest.mark.parametrize("command", COMMANDS)
 def test_environment_variable_that_is_not_json(monkeypatch, capsys, command):
     monkeypatch.setenv("BRUNO_GGUF_QUANTIZATIONS", "[Q4")

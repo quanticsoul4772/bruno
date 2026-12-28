@@ -2,7 +2,7 @@
 # Copyright (C) 2025  Philipp Emanuel Weidmann <pew@worldwidemann.com>
 
 import math
-from typing import Dict, Literal
+from typing import Any, Dict, Literal
 
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 from pydantic_settings import (
@@ -74,6 +74,26 @@ class LayerRangeProfileConfig(BaseModel):
     def validate_not_nan(cls, v: object) -> object:
         """Refuse nan in every number of a profile."""
         return refuse_nan(v)
+
+
+class UnreadableConfigFile(TomlConfigSettingsSource):
+    """Takes the place of a config file that cannot be read.
+
+    Its error is raised when the values of the file are needed. The command line
+    is read before that, so bruno -h shows the help although the file is broken.
+    """
+
+    def __init__(self, settings_cls: type[BaseSettings], cause: Exception):
+        super().__init__(settings_cls, toml_file=None)
+        self.cause = cause
+
+    def __call__(self) -> dict[str, Any]:
+        """Raise the error that names the file."""
+        reason = str(self.cause)
+        if isinstance(self.cause, UnicodeDecodeError):
+            reason = f"the file is not UTF-8 text ({reason})"
+        file = self.config.get("toml_file")
+        raise ConfigurationError(f"Cannot read {file}: {reason}") from self.cause
 
 
 class Settings(BaseSettings):
@@ -1140,13 +1160,7 @@ class Settings(BaseSettings):
             toml_settings = TomlConfigSettingsSource(settings_cls)
         except (OSError, ValueError) as error:
             # A syntax error is a ValueError, and so is text that is not UTF-8.
-            file = settings_cls.model_config.get("toml_file")
-            reason = (
-                f"the file is not UTF-8 text ({error})"
-                if isinstance(error, UnicodeDecodeError)
-                else str(error)
-            )
-            raise ConfigurationError(f"Cannot read {file}: {reason}") from error
+            toml_settings = UnreadableConfigFile(settings_cls, error)
         return (
             init_settings,
             env_settings,
