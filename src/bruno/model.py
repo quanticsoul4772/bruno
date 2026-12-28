@@ -1107,7 +1107,7 @@ class Model:
             print(f"[yellow]Tried dtypes: {escape(str(settings.dtypes))}[/]")
             print("[yellow]Solutions:[/]")
             print(
-                "  1. Add more dtypes to config: dtypes = [torch.float16, torch.bfloat16, torch.float32]"
+                "  1. Add more dtypes to config: dtypes = \\[torch.float16, torch.bfloat16, torch.float32]"
             )
             print("  2. Check GPU compatibility (older GPUs may not support bfloat16)")
             print("  3. Try smaller model or quantized version")

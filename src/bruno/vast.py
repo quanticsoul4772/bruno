@@ -21,6 +21,7 @@ import click
 from rich.console import Console
 from rich.layout import Layout
 from rich.live import Live
+from rich.markup import escape
 from rich.panel import Panel
 
 # Progress imports removed - were unused
@@ -30,6 +31,7 @@ from rich.text import Text
 from .config import hide_password
 from .exceptions import ConfigurationError, SSHError
 from .logging import get_logger
+from .utils import escape_no_tag
 
 logger = get_logger(__name__)
 
@@ -355,7 +357,7 @@ def get_instances(config: VastConfig) -> list[dict]:
             stderr=stderr[:200] if stderr else None,
         )
         if stderr:
-            console.print(f"[red]API Error: {stderr}[/]")
+            console.print(f"[red]API Error: {escape(stderr)}[/]")
         return []
     if not stdout.strip():
         logger.debug("get_instances returned empty response")
@@ -382,7 +384,7 @@ def get_running_instance(config: VastConfig) -> Optional[dict]:
             "No instances found",
             cli_command=" ".join(cmd_prefix),
         )
-        console.print(f"[dim]CLI: {' '.join(cmd_prefix)}[/]")
+        console.print(f"[dim]CLI: {escape(' '.join(cmd_prefix))}[/]")
         return None
     for inst in instances:
         if inst.get("actual_status") == "running" or inst.get("status") == "running":
@@ -408,9 +410,11 @@ def get_ssh_info(
     code, stdout, stderr = run_vastai_cmd(["ssh-url", str(instance_id)], config)
 
     if verbose:
-        console.print(f"[dim]SSH URL response (code={code}): {stdout.strip()}[/]")
+        console.print(
+            f"[dim]SSH URL response (code={code}): {escape(stdout.strip())}[/]"
+        )
         if stderr:
-            console.print(f"[dim]SSH URL stderr: {stderr.strip()}[/]")
+            console.print(f"[dim]SSH URL stderr: {escape(stderr.strip())}[/]")
 
     if code != 0:
         logger.debug(
@@ -420,9 +424,11 @@ def get_ssh_info(
             stderr=stderr[:200] if stderr else None,
         )
         if verbose or stderr:
-            console.print(f"[red]Failed to get SSH URL for instance {instance_id}[/]")
+            console.print(
+                f"[red]Failed to get SSH URL for instance {escape(str(instance_id))}[/]"
+            )
             if stderr:
-                console.print(f"[red]Error: {stderr}[/]")
+                console.print(f"[red]Error: {escape(stderr)}[/]")
             if "api-key" in stderr.lower() or "unauthorized" in stderr.lower():
                 console.print("[yellow]Hint: Check your VAST_API_KEY in .env file[/]")
         return None
@@ -455,7 +461,7 @@ def get_ssh_info(
     )
     if verbose:
         console.print(
-            f"[yellow]Warning: Could not parse SSH URL format: {stdout.strip()}[/]"
+            f"[yellow]Warning: Could not parse SSH URL format: {escape(stdout.strip())}[/]"
         )
     return None
 
@@ -552,7 +558,7 @@ def safe_ssh_connect(conn: "Connection", timeout: int = 30) -> bool:
     except Exception as e:
         # Unexpected errors - log and report
         logger.error(f"Unexpected SSH connection error: {e}")
-        console.print(f"[red]SSH error: {e}[/]")
+        console.print(f"[red]SSH error: {escape(str(e))}[/]")
         console.print("[yellow]Try: bruno-vast list to check instance status[/]")
         return False
 
@@ -849,7 +855,7 @@ def search_gpus(ctx, tier: str):
     config = ctx.obj["config"]
 
     if tier not in GPU_TIERS:
-        console.print(f"[red]Unknown tier: {tier}[/]")
+        console.print(f"[red]Unknown tier: {escape(tier)}[/]")
         console.print(f"Valid tiers: {', '.join(GPU_TIERS.keys())}")
         return
 
@@ -872,7 +878,7 @@ def search_gpus(ctx, tier: str):
         ["search", "offers", query, "--order", "dph", "--limit", "20"],
         config,
     )
-    console.print(stdout)
+    console.print(stdout, markup=False)
 
 
 @cli.command("create")
@@ -905,7 +911,7 @@ def create_pod(ctx, tier: str, num_gpus: int, disk: int | None, relaxed: bool):
     try:
         tier = validate_gpu_tier(tier)
     except ConfigurationError as e:
-        console.print(f"[red]Validation Error: {e}[/]")
+        console.print(f"[red]Validation Error: {escape(str(e))}[/]")
         return
 
     if not isinstance(num_gpus, int) or num_gpus < 1 or num_gpus > 8:
@@ -925,7 +931,7 @@ def create_pod(ctx, tier: str, num_gpus: int, disk: int | None, relaxed: bool):
         try:
             disk_gb = validate_disk_size(disk)
         except ConfigurationError as e:
-            console.print(f"[red]Validation Error: {e}[/]")
+            console.print(f"[red]Validation Error: {escape(str(e))}[/]")
             return
     elif num_gpus > 1:
         disk_gb = max(disk_gb, 400)  # 32B+ models need more space for weights + cache
@@ -989,7 +995,7 @@ def create_pod(ctx, tier: str, num_gpus: int, disk: int | None, relaxed: bool):
         offer_gpus = offer.get("num_gpus", 1)
         offer_vram = round(offer.get("gpu_ram", 0) / 1024, 0)
         console.print(
-            f"  Found: [green]{offer_gpus}x {gpu_name} ({offer_vram}GB each)[/] "
+            f"  Found: [green]{offer_gpus}x {escape_no_tag(gpu_name)} ({offer_vram}GB each)[/] "
             f"at [cyan]${price}/hr[/]"
         )
     except json.JSONDecodeError:
@@ -1027,7 +1033,7 @@ def create_pod(ctx, tier: str, num_gpus: int, disk: int | None, relaxed: bool):
 
     if not instance_id:
         console.print("[red]Error: Could not get instance ID[/]")
-        console.print(stdout)
+        console.print(stdout, markup=False)
         return
 
     console.print(f"  Instance ID: [green]{instance_id}[/]")
@@ -1047,7 +1053,7 @@ def create_pod(ctx, tier: str, num_gpus: int, disk: int | None, relaxed: bool):
                 Panel.fit(
                     f"[bold green]Instance Ready![/]\n\n"
                     f"Instance ID: [cyan]{instance_id}[/]\n"
-                    f"SSH Host: [cyan]{host}[/]\n"
+                    f"SSH Host: [cyan]{escape(host)}[/]\n"
                     f"SSH Port: [cyan]{port}[/]\n\n"
                     f"Next steps:\n"
                     f"  bruno-vast setup    # Install bruno\n"
@@ -1070,7 +1076,7 @@ def list_instances(ctx):
     """List your Vast.ai instances."""
     config = ctx.obj["config"]
     code, stdout, stderr = run_vastai_cmd(["show", "instances"], config)
-    console.print(stdout)
+    console.print(stdout, markup=False)
 
 
 @cli.command("setup")
@@ -1094,11 +1100,11 @@ def setup_instance(ctx, instance_id: Optional[str]):
         instance_id = str(instance_id_int)  # Use validated value
     except ValueError:
         console.print(
-            f"[red]Invalid instance ID: must be a number, got '{instance_id}'[/]"
+            f"[red]Invalid instance ID: must be a number, got '{escape_no_tag(instance_id)}'[/]"
         )
         return
     except ConfigurationError as e:
-        console.print(f"[red]Validation Error: {e}[/]")
+        console.print(f"[red]Validation Error: {escape(str(e))}[/]")
         return
 
     console.print(
@@ -1140,7 +1146,7 @@ def setup_instance(ctx, instance_id: Optional[str]):
             raise
         except Exception as e:
             # Safety net for unexpected SSH errors
-            console.print(f"[red]SSH connection failed: {e}[/]")
+            console.print(f"[red]SSH connection failed: {escape(str(e))}[/]")
             console.print("[yellow]Check instance status and network[/]")
             raise SSHError(
                 f"SSH connection failed to instance {instance_id}: {e}"
@@ -1183,7 +1189,7 @@ def setup_instance(ctx, instance_id: Optional[str]):
             "nvidia-smi --query-gpu=name,memory.total --format=csv,noheader",
             timeout=30,  # Quick command
         )
-        console.print(f"  [green]✓[/] GPU: {gpu_info.strip()}")
+        console.print(f"  [green]✓[/] GPU: {escape_no_tag(gpu_info.strip())}")
 
         conn.close()
 
@@ -1204,7 +1210,7 @@ def run_abliteration(ctx, model: str, instance_id: Optional[str]):
     try:
         model = validate_model_name(model)
     except ConfigurationError as e:
-        console.print(f"[red]Validation Error: {e}[/]")
+        console.print(f"[red]Validation Error: {escape(str(e))}[/]")
         return
 
     if not instance_id:
@@ -1221,11 +1227,11 @@ def run_abliteration(ctx, model: str, instance_id: Optional[str]):
         instance_id = str(instance_id_int)
     except ValueError:
         console.print(
-            f"[red]Invalid instance ID: must be a number, got '{instance_id}'[/]"
+            f"[red]Invalid instance ID: must be a number, got '{escape_no_tag(instance_id)}'[/]"
         )
         return
     except ConfigurationError as e:
-        console.print(f"[red]Validation Error: {e}[/]")
+        console.print(f"[red]Validation Error: {escape(str(e))}[/]")
         return
 
     model_name = model.replace("/", "-")
@@ -1234,8 +1240,8 @@ def run_abliteration(ctx, model: str, instance_id: Optional[str]):
     console.print(
         Panel.fit(
             f"Running Bruno Abliteration\n\n"
-            f"Model: [cyan]{model}[/]\n"
-            f"Output: [cyan]{output_path}[/]\n"
+            f"Model: [cyan]{escape(model)}[/]\n"
+            f"Output: [cyan]{escape(output_path)}[/]\n"
             f"Instance: [cyan]{instance_id}[/]",
             title="Abliteration",
         )
@@ -1264,7 +1270,7 @@ def run_abliteration(ctx, model: str, instance_id: Optional[str]):
         conn.close()
 
     except Exception as e:
-        console.print(f"[red]Error: {e}[/]")
+        console.print(f"[red]Error: {escape(str(e))}[/]")
 
 
 @cli.command("exec")
@@ -1297,11 +1303,11 @@ def exec_command(ctx, command: str, instance_id: Optional[str]):
         instance_id = str(instance_id_int)
     except ValueError:
         console.print(
-            f"[red]Invalid instance ID: must be a number, got '{instance_id}'[/]"
+            f"[red]Invalid instance ID: must be a number, got '{escape_no_tag(instance_id)}'[/]"
         )
         return
     except ConfigurationError as e:
-        console.print(f"[red]Validation Error: {e}[/]")
+        console.print(f"[red]Validation Error: {escape(str(e))}[/]")
         return
 
     conn = get_connection(instance_id, config)
@@ -1313,7 +1319,7 @@ def exec_command(ctx, command: str, instance_id: Optional[str]):
         conn.run(command, hide=False, warn=True)
         conn.close()
     except Exception as e:
-        console.print(f"[red]Error: {e}[/]")
+        console.print(f"[red]Error: {escape(str(e))}[/]")
 
 
 @cli.command("status")
@@ -1335,11 +1341,11 @@ def show_status(ctx, instance_id: Optional[str]):
         instance_id = validate_and_convert_instance_id(instance_id)
     except ValueError:
         console.print(
-            f"[red]Invalid instance ID: must be a number, got '{instance_id}'[/]"
+            f"[red]Invalid instance ID: must be a number, got '{escape_no_tag(instance_id)}'[/]"
         )
         return
     except ConfigurationError as e:
-        console.print(f"[red]Validation Error: {e}[/]")
+        console.print(f"[red]Validation Error: {escape(str(e))}[/]")
         return
 
     conn = get_connection(instance_id, config)
@@ -1368,10 +1374,10 @@ def show_status(ctx, instance_id: Optional[str]):
                         mem_used_gb = round(int(mem_used) / 1024, 1)
                         mem_total_gb = round(int(mem_total) / 1024, 1)
                         table.add_row(
-                            f"{i}: {name}",
-                            f"{util}%",
+                            f"{i}: {escape_no_tag(name)}",
+                            f"{escape_no_tag(util)}%",
                             f"{mem_used_gb}/{mem_total_gb} GB",
-                            f"{temp}°C",
+                            f"{escape_no_tag(temp)}°C",
                         )
                     except ValueError:
                         pass
@@ -1379,7 +1385,7 @@ def show_status(ctx, instance_id: Optional[str]):
         console.print(table)
         conn.close()
     except Exception as e:
-        console.print(f"[red]Error: {e}[/]")
+        console.print(f"[red]Error: {escape(str(e))}[/]")
 
 
 @cli.command("progress")
@@ -1401,11 +1407,11 @@ def show_progress(ctx, instance_id: Optional[str]):
         instance_id = validate_and_convert_instance_id(instance_id)
     except ValueError:
         console.print(
-            f"[red]Invalid instance ID: must be a number, got '{instance_id}'[/]"
+            f"[red]Invalid instance ID: must be a number, got '{escape_no_tag(instance_id)}'[/]"
         )
         return
     except ConfigurationError as e:
-        console.print(f"[red]Validation Error: {e}[/]")
+        console.print(f"[red]Validation Error: {escape(str(e))}[/]")
         return
 
     conn = get_connection(instance_id, config)
@@ -1422,7 +1428,7 @@ def show_progress(ctx, instance_id: Optional[str]):
             console.print("  [green]● Running[/]")
             # Extract model name if possible
             if "--model" in proc or "/" in proc:
-                console.print(f"  {proc.strip()[:100]}...")
+                console.print(f"  {escape_no_tag(proc.strip()[:100])}...")
         else:
             console.print("  [yellow]○ Not running[/]")
 
@@ -1441,7 +1447,7 @@ def show_progress(ctx, instance_id: Optional[str]):
                         mem_used_gb = round(int(mem_used) / 1024, 1)
                         mem_total_gb = round(int(mem_total) / 1024, 1)
                         console.print(
-                            f"  GPU {i}: {name} - {util}% util, {mem_used_gb}/{mem_total_gb} GB"
+                            f"  GPU {i}: {escape_no_tag(name)} - {escape_no_tag(util)}% util, {mem_used_gb}/{mem_total_gb} GB"
                         )
                     except ValueError:
                         pass
@@ -1452,13 +1458,13 @@ def show_progress(ctx, instance_id: Optional[str]):
         if models.strip():
             for model in models.strip().split("\n"):
                 if model.strip():
-                    console.print(f"  [green]✓[/] {model.strip()}")
+                    console.print(f"  [green]✓[/] {escape_no_tag(model.strip())}")
         else:
             console.print("  [dim](No models saved yet)[/]")
 
         conn.close()
     except Exception as e:
-        console.print(f"[red]Error: {e}[/]")
+        console.print(f"[red]Error: {escape(str(e))}[/]")
 
 
 @cli.command("watch")
@@ -1486,11 +1492,11 @@ def watch_dashboard(ctx, instance_id: Optional[str], interval: int):
         instance_id = validate_and_convert_instance_id(instance_id)
     except ValueError:
         console.print(
-            f"[red]Invalid instance ID: must be a number, got '{instance_id}'[/]"
+            f"[red]Invalid instance ID: must be a number, got '{escape_no_tag(instance_id)}'[/]"
         )
         return
     except ConfigurationError as e:
-        console.print(f"[red]Validation Error: {e}[/]")
+        console.print(f"[red]Validation Error: {escape(str(e))}[/]")
         return
 
     conn = get_connection(instance_id, config)
@@ -1500,7 +1506,7 @@ def watch_dashboard(ctx, instance_id: Optional[str], interval: int):
     try:
         conn.open()
     except Exception as e:
-        console.print(f"[red]SSH connection failed: {e}[/]")
+        console.print(f"[red]SSH connection failed: {escape(str(e))}[/]")
         return
 
     start_time = time.time()
@@ -1596,7 +1602,7 @@ def watch_dashboard(ctx, instance_id: Optional[str], interval: int):
         if models.strip():
             for m in models.strip().split("\n"):
                 if m.strip():
-                    models_content += f"[green]✓[/] {m.strip()}\n"
+                    models_content += f"[green]✓[/] {escape_no_tag(m.strip())}\n"
         else:
             models_content = "[dim](No models saved yet)[/]"
         layout["models"].update(
@@ -1632,11 +1638,11 @@ def watch_dashboard(ctx, instance_id: Optional[str], interval: int):
                         )
 
                         gpu_table.add_row(
-                            f"{i}: {name[:25]}",
+                            f"{i}: {escape_no_tag(name[:25])}",
                             f"[{util_style}]{util}%[/]",
                             f"{mem_used_gb}/{mem_total_gb}GB ({mem_pct}%)",
-                            f"{temp}°C",
-                            f"{power}W",
+                            f"{escape_no_tag(temp)}°C",
+                            f"{escape_no_tag(power)}W",
                         )
                     except ValueError:
                         pass
@@ -1686,11 +1692,11 @@ def list_models(ctx, instance_id: Optional[str]):
         instance_id = validate_and_convert_instance_id(instance_id)
     except ValueError:
         console.print(
-            f"[red]Invalid instance ID: must be a number, got '{instance_id}'[/]"
+            f"[red]Invalid instance ID: must be a number, got '{escape_no_tag(instance_id)}'[/]"
         )
         return
     except ConfigurationError as e:
-        console.print(f"[red]Validation Error: {e}[/]")
+        console.print(f"[red]Validation Error: {escape(str(e))}[/]")
         return
 
     conn = get_connection(instance_id, config)
@@ -1705,7 +1711,7 @@ def list_models(ctx, instance_id: Optional[str]):
             conn, f"ls -lh {MODELS_DIR}/ 2>/dev/null | grep -v '^total'"
         )
         if models.strip():
-            console.print(models)
+            console.print(models, markup=False)
         else:
             console.print("[dim](No models found)[/]")
 
@@ -1713,11 +1719,11 @@ def list_models(ctx, instance_id: Optional[str]):
         sizes = run_ssh_command(conn, f"du -sh {MODELS_DIR}/*/ 2>/dev/null")
         if sizes.strip():
             console.print("[bold]Model sizes:[/]")
-            console.print(sizes)
+            console.print(sizes, markup=False)
 
         conn.close()
     except Exception as e:
-        console.print(f"[red]Error: {e}[/]")
+        console.print(f"[red]Error: {escape(str(e))}[/]")
 
     console.print("\nDownload a model: bruno-vast download MODEL_NAME")
 
@@ -1739,7 +1745,7 @@ def download_model(
     try:
         local_path = validate_path(local_dir, must_exist=False, must_be_dir=False)
     except ConfigurationError as e:
-        console.print(f"[red]Invalid local directory: {e}[/]")
+        console.print(f"[red]Invalid local directory: {escape(str(e))}[/]")
         return
 
     # Validate model_name if provided
@@ -1747,7 +1753,7 @@ def download_model(
         try:
             model_name = validate_model_name(model_name)
         except ConfigurationError as e:
-            console.print(f"[red]Validation Error: {e}[/]")
+            console.print(f"[red]Validation Error: {escape(str(e))}[/]")
             return
 
     if not instance_id:
@@ -1762,11 +1768,11 @@ def download_model(
         instance_id = validate_and_convert_instance_id(instance_id)
     except ValueError:
         console.print(
-            f"[red]Invalid instance ID: must be a number, got '{instance_id}'[/]"
+            f"[red]Invalid instance ID: must be a number, got '{escape_no_tag(instance_id)}'[/]"
         )
         return
     except ConfigurationError as e:
-        console.print(f"[red]Validation Error: {e}[/]")
+        console.print(f"[red]Validation Error: {escape(str(e))}[/]")
         return
 
     conn = get_connection(instance_id, config)
@@ -1791,11 +1797,11 @@ def download_model(
 
             if len(models) == 1:
                 model_name = models[0]
-                console.print(f"Found model: [green]{model_name}[/]")
+                console.print(f"Found model: [green]{escape(model_name)}[/]")
             else:
                 console.print("\nAvailable models:")
                 for i, m in enumerate(models, 1):
-                    console.print(f"  [{i}] {m}")
+                    console.print(f"  [{i}] {escape_no_tag(m)}")
                 choice = console.input("\nSelect model number: ")
                 try:
                     model_name = models[int(choice) - 1]
@@ -1807,15 +1813,15 @@ def download_model(
 
         # Get model size
         size = run_ssh_command(conn, f"du -sh {remote_path} 2>/dev/null | cut -f1")
-        console.print(f"\nModel: [cyan]{model_name}[/]")
-        console.print(f"Size: [cyan]{size.strip()}[/]")
-        console.print(f"Remote: [dim]{remote_path}[/]")
-        console.print(f"Local: [dim]{local_path}[/]")
+        console.print(f"\nModel: [cyan]{escape(model_name)}[/]")
+        console.print(f"Size: [cyan]{escape(size.strip())}[/]")
+        console.print(f"Remote: [dim]{escape(remote_path)}[/]")
+        console.print(f"Local: [dim]{escape(str(local_path))}[/]")
 
         console.print(
             "\n[yellow]Note: Large models (70B+) can take 30-60+ minutes to download.[/]"
         )
-        if not console.input("\nStart download? [y/N]: ").lower().startswith("y"):
+        if not console.input("\nStart download? \\[y/N]: ").lower().startswith("y"):
             console.print("Cancelled.")
             return
 
@@ -1835,7 +1841,7 @@ def download_model(
             return
 
         host, port = ssh_info
-        console.print(f"[dim]SSH target: root@{host}:{port}[/]")
+        console.print(f"[dim]SSH target: root@{escape_no_tag(host)}:{port}[/]")
 
         # Create local directory
         local_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1864,8 +1870,8 @@ def download_model(
             console.print(
                 Panel.fit(
                     f"[bold green]Model Downloaded Successfully![/]\n\n"
-                    f"Model: [cyan]{model_name}[/]\n"
-                    f"Location: [cyan]{local_path}[/]\n"
+                    f"Model: [cyan]{escape(model_name)}[/]\n"
+                    f"Location: [cyan]{escape(str(local_path))}[/]\n"
                     f"Duration: [cyan]{duration_str}[/]\n\n"
                     f"Don't forget to stop the instance:\n"
                     f"  bruno-vast stop",
@@ -1877,7 +1883,7 @@ def download_model(
             console.print(f"[red]Download failed (exit code: {result.returncode})[/]")
 
     except Exception as e:
-        console.print(f"[red]Error: {e}[/]")
+        console.print(f"[red]Error: {escape(str(e))}[/]")
 
 
 @cli.command("stop")
@@ -1899,11 +1905,11 @@ def stop_instance(ctx, instance_id: Optional[str]):
         instance_id = validate_and_convert_instance_id(instance_id)
     except ValueError:
         console.print(
-            f"[red]Invalid instance ID: must be a number, got '{instance_id}'[/]"
+            f"[red]Invalid instance ID: must be a number, got '{escape_no_tag(instance_id)}'[/]"
         )
         return
     except ConfigurationError as e:
-        console.print(f"[red]Validation Error: {e}[/]")
+        console.print(f"[red]Validation Error: {escape(str(e))}[/]")
         return
 
     console.print(f"Stopping instance [cyan]{instance_id}[/]...")
@@ -1943,18 +1949,18 @@ def start_instance(ctx, instance_id: Optional[str]):
         instance_id = validate_and_convert_instance_id(instance_id)
     except ValueError:
         console.print(
-            f"[red]Invalid instance ID: must be a number, got '{instance_id}'[/]"
+            f"[red]Invalid instance ID: must be a number, got '{escape_no_tag(instance_id)}'[/]"
         )
         return
     except ConfigurationError as e:
-        console.print(f"[red]Validation Error: {e}[/]")
+        console.print(f"[red]Validation Error: {escape(str(e))}[/]")
         return
 
     console.print(f"Starting instance [cyan]{instance_id}[/]...")
     code, stdout, stderr = run_vastai_cmd(
         ["start", "instance", str(instance_id)], config
     )
-    console.print(stdout)
+    console.print(stdout, markup=False)
     console.print("\n[green]Instance starting![/]")
     console.print("Wait ~30 seconds, then run: bruno-vast list")
 
@@ -1971,16 +1977,16 @@ def terminate_instance(ctx, instance_id: str):
         instance_id = validate_and_convert_instance_id(instance_id)
     except ValueError:
         console.print(
-            f"[red]Invalid instance ID: must be a number, got '{instance_id}'[/]"
+            f"[red]Invalid instance ID: must be a number, got '{escape_no_tag(instance_id)}'[/]"
         )
         return
     except ConfigurationError as e:
-        console.print(f"[red]Validation Error: {e}[/]")
+        console.print(f"[red]Validation Error: {escape(str(e))}[/]")
         return
 
     if (
         not console.input(
-            f"Are you sure you want to [red]DESTROY[/] instance {instance_id}? [y/N]: "
+            f"Are you sure you want to [red]DESTROY[/] instance {instance_id}? \\[y/N]: "
         )
         .lower()
         .startswith("y")
@@ -2014,11 +2020,11 @@ def connect_ssh(ctx, instance_id: Optional[str]):
         instance_id = validate_and_convert_instance_id(instance_id)
     except ValueError:
         console.print(
-            f"[red]Invalid instance ID: must be a number, got '{instance_id}'[/]"
+            f"[red]Invalid instance ID: must be a number, got '{escape_no_tag(instance_id)}'[/]"
         )
         return
     except ConfigurationError as e:
-        console.print(f"[red]Validation Error: {e}[/]")
+        console.print(f"[red]Validation Error: {escape(str(e))}[/]")
         return
 
     ssh_info = get_ssh_info(instance_id, config)
@@ -2027,7 +2033,7 @@ def connect_ssh(ctx, instance_id: Optional[str]):
         return
 
     host, port = ssh_info
-    console.print(f"Connecting to [cyan]{host}:{port}[/]...")
+    console.print(f"Connecting to [cyan]{escape_no_tag(host)}:{port}[/]...")
 
     # Launch interactive SSH
     os.execvp(
@@ -2100,7 +2106,7 @@ def visualize_study(
         )
     except ImportError:
         console.print("[red]Error: optuna visualization requires plotly.[/]")
-        console.print("Install with: pip install 'optuna[plotly]'")
+        console.print("Install with: pip install 'optuna\\[plotly]'")
         return
 
     config = ctx.obj["config"]
@@ -2116,7 +2122,7 @@ def visualize_study(
             instance_id = str(inst["id"])
 
         console.print(
-            f"[yellow]Downloading study database from instance {instance_id}...[/]"
+            f"[yellow]Downloading study database from instance {escape_no_tag(instance_id)}...[/]"
         )
 
         ssh_info = get_ssh_info(instance_id, config)
@@ -2140,7 +2146,7 @@ def visualize_study(
         result = subprocess.run(scp_cmd, capture_output=True)
         if result.returncode != 0:
             console.print("[red]Failed to download study database[/]")
-            console.print(result.stderr.decode())
+            console.print(result.stderr.decode(), markup=False)
             return
 
         console.print(f"[green]Downloaded to {local_db}[/]")
@@ -2148,7 +2154,7 @@ def visualize_study(
 
     # Load the study
     console.print(
-        f"\nLoading study '[cyan]{study_name}[/]' from {hide_password(storage)}..."
+        f"\nLoading study '[cyan]{escape(study_name)}[/]' from {escape_no_tag(hide_password(storage))}..."
     )
 
     try:
@@ -2157,17 +2163,19 @@ def visualize_study(
             storage=storage,
         )
     except KeyError:
-        console.print(f"[red]Error: Study '{study_name}' not found[/]")
+        console.print(f"[red]Error: Study '{escape_no_tag(study_name)}' not found[/]")
         console.print("\n[yellow]Available studies:[/]")
         try:
             summaries = optuna.study.get_all_study_summaries(storage)
             for s in summaries:
-                console.print(f"  - {s.study_name} ({s.n_trials} trials)")
+                console.print(
+                    f"  - {escape_no_tag(s.study_name)} ({s.n_trials} trials)"
+                )
         except Exception:
             pass
         return
     except Exception as e:
-        console.print(f"[red]Error loading study: {e}[/]")
+        console.print(f"[red]Error loading study: {escape(str(e))}[/]")
         return
 
     # Get completed trials
@@ -2203,7 +2211,7 @@ def visualize_study(
 
     # Create output directory
     output_path.mkdir(parents=True, exist_ok=True)
-    console.print(f"\nSaving plots to [cyan]{output_path}/[/]")
+    console.print(f"\nSaving plots to [cyan]{escape_no_tag(output_path)}/[/]")
 
     # Generate plots
     plots_generated = []
@@ -2228,7 +2236,7 @@ def visualize_study(
                 plots_generated.append(filename)
                 console.print(f"  [green]✓[/] {filename}")
             except Exception as e:
-                console.print(f"  [yellow]⚠[/] {filename}: {e}")
+                console.print(f"  [yellow]⚠[/] {filename}: {escape_no_tag(e)}")
 
         # 2. Pareto Front (for multi-objective only)
         if is_multi_objective:
@@ -2242,7 +2250,7 @@ def visualize_study(
                 plots_generated.append("pareto_front.html")
                 console.print("  [green]✓[/] pareto_front.html")
             except Exception as e:
-                console.print(f"  [yellow]⚠[/] pareto_front: {e}")
+                console.print(f"  [yellow]⚠[/] pareto_front: {escape_no_tag(e)}")
 
         # 3. Parameter Importances (one per objective for multi-objective)
         for suffix, name, target in objectives:
@@ -2261,7 +2269,7 @@ def visualize_study(
                 plots_generated.append(filename)
                 console.print(f"  [green]✓[/] {filename}")
             except Exception as e:
-                console.print(f"  [yellow]⚠[/] {filename}: {e}")
+                console.print(f"  [yellow]⚠[/] {filename}: {escape_no_tag(e)}")
 
         # 4. Parallel Coordinate (one per objective for multi-objective)
         for suffix, name, target in objectives:
@@ -2282,7 +2290,7 @@ def visualize_study(
                 plots_generated.append(filename)
                 console.print(f"  [green]✓[/] {filename}")
             except Exception as e:
-                console.print(f"  [yellow]⚠[/] {filename}: {e}")
+                console.print(f"  [yellow]⚠[/] {filename}: {escape_no_tag(e)}")
 
         # 5. Contour (one per objective for multi-objective)
         for suffix, name, target in objectives:
@@ -2312,7 +2320,7 @@ def visualize_study(
                 plots_generated.append(filename)
                 console.print(f"  [green]✓[/] {filename}")
             except Exception as e:
-                console.print(f"  [yellow]⚠[/] {filename}: {e}")
+                console.print(f"  [yellow]⚠[/] {filename}: {escape_no_tag(e)}")
 
         # 6. Slice (one per objective for multi-objective)
         for suffix, name, target in objectives:
@@ -2327,7 +2335,7 @@ def visualize_study(
                 plots_generated.append(filename)
                 console.print(f"  [green]✓[/] {filename}")
             except Exception as e:
-                console.print(f"  [yellow]⚠[/] {filename}: {e}")
+                console.print(f"  [yellow]⚠[/] {filename}: {escape_no_tag(e)}")
 
         # 7. Timeline (same for all objectives)
         status.update("[bold green]Generating timeline...")
@@ -2337,12 +2345,12 @@ def visualize_study(
             plots_generated.append("timeline.html")
             console.print("  [green]✓[/] timeline.html")
         except Exception as e:
-            console.print(f"  [yellow]⚠[/] timeline: {e}")
+            console.print(f"  [yellow]⚠[/] timeline: {escape_no_tag(e)}")
 
     console.print(
         Panel.fit(
             f"[bold green]Generated {len(plots_generated)} plots![/]\n\n"
-            f"Location: [cyan]{output_path.absolute()}[/]\n\n"
+            f"Location: [cyan]{escape(str(output_path.absolute()))}[/]\n\n"
             f"Plots:\n" + "\n".join(f"  • {p}" for p in plots_generated),
             title="Visualization Complete",
             border_style="green",
@@ -2358,7 +2366,7 @@ def visualize_study(
             main_plot = output_path / "pareto_front.html"
         else:
             main_plot = output_path / "optimization_history.html"
-        console.print(f"\n[dim]Opening {main_plot} in browser...[/]")
+        console.print(f"\n[dim]Opening {escape_no_tag(main_plot)} in browser...[/]")
         webbrowser.open(f"file://{main_plot.absolute()}")
 
 
