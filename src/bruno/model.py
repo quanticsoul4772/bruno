@@ -3015,9 +3015,10 @@ class Model:
     ) -> Tensor:
         """Orthogonalize refusal direction(s) against all sacred directions.
 
-        Removes any component of the refusal direction that lies in the span
-        of the sacred directions, mathematically guaranteeing that ablation
-        cannot damage the encoded capabilities.
+        Removes the sacred directions one after another. That removes their
+        whole span only if they are orthogonal to each other, as
+        extract_sacred_directions() returns them. The program itself uses
+        build_protected_basis() and protect_directions().
 
         Handles both 2D (single direction) and 3D (multiple directions) input.
 

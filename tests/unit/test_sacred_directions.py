@@ -169,11 +169,12 @@ class TestOrthogonalizeAgainstSacred:
         hidden_dim = 128
         n_sacred = 3
 
-        # Create random directions
+        # Create random directions. The sacred directions are orthogonal to each
+        # other, as extract_sacred_directions() returns them.
         refusal_dir = F.normalize(torch.randn(n_layers, hidden_dim), p=2, dim=1)
-        sacred_dirs = F.normalize(
-            torch.randn(n_layers, n_sacred, hidden_dim), p=2, dim=2
-        )
+        sacred_dirs = torch.linalg.qr(
+            torch.randn(n_layers, hidden_dim, n_sacred)
+        ).Q.transpose(1, 2)
 
         result = mock_model.orthogonalize_against_sacred(refusal_dir, sacred_dirs)
 
@@ -181,9 +182,7 @@ class TestOrthogonalizeAgainstSacred:
         for sacred_idx in range(n_sacred):
             sacred = sacred_dirs[:, sacred_idx, :]
             dot_product = (result * sacred).sum(dim=1)
-            # Allow numerical error - Gram-Schmidt accumulates some error
-            # especially when sacred directions are not orthogonal to each other
-            assert torch.allclose(dot_product, torch.zeros(n_layers), atol=0.05)
+            assert torch.allclose(dot_product, torch.zeros(n_layers), atol=1e-5)
 
     def test_orthogonalize_normalized(self, mock_model):
         """Test that orthogonalized result is normalized."""
