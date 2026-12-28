@@ -30,7 +30,13 @@ from .direction_extraction import (
 )
 from .gguf_conversion import convert_and_quantize, upload_gguf_files
 from .model_saving import save_model_local, upload_model_huggingface
-from .optimization import create_study, enqueue_warm_start_trials, run_optimization
+from .optimization import (
+    create_study,
+    enqueue_warm_start_trials,
+    explain_database_error,
+    get_database_error,
+    run_optimization,
+)
 
 __all__ = [
     # Dataset loading
@@ -46,6 +52,8 @@ __all__ = [
     # Optimization
     "create_study",
     "enqueue_warm_start_trials",
+    "explain_database_error",
+    "get_database_error",
     "run_optimization",
     # Model saving
     "save_model_local",

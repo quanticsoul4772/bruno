@@ -201,6 +201,37 @@ def _explain_study_error(error: Exception, settings: Settings) -> ConfigurationE
     return ConfigurationError(f"Failed to open the study: {cause}")
 
 
+def get_database_error(errors: list[BaseException]) -> BaseException | None:
+    """Return the first error of the study database among these, without its wrappers."""
+    for error in errors:
+        if isinstance(error, (optuna.exceptions.StorageInternalError, DBAPIError)):
+            return _get_database_error(error)
+    return None
+
+
+def explain_database_error(cause: BaseException) -> str:
+    """Explain an error of the study database that ended the run.
+
+    Args:
+        cause: The error of the database itself, as get_database_error() returns it
+    """
+    # Other errors can repeat the storage address, which can contain any word.
+    text = str(cause) if isinstance(cause, sqlite3.Error) else ""
+    if "is locked" in text:
+        problem = (
+            "The study database is locked by another process, "
+            "such as another run with the same --storage."
+        )
+    elif "disk is full" in text:
+        problem = "No disk space is left for the study database."
+    else:
+        problem = f"The study database failed ({type(cause).__name__}: {cause})."
+    return (
+        f"{problem} The run has stopped. Run the same command again to continue "
+        "with the trials that are saved."
+    )
+
+
 def _load_or_create_study(settings: Settings) -> Study:
     """Open the study in the configured storage, creating it if needed."""
     return optuna.create_study(
