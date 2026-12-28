@@ -10,12 +10,16 @@ where TOML config is ignored and defaults are used instead.
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from pydantic import ValidationError
+from pydantic_settings import SettingsError
 from rich.markup import escape
 
 from .config import hide_password
+from .exceptions import ConfigurationError
 from .logging import get_logger
 from .utils import escape_no_tag, print
 
@@ -26,6 +30,33 @@ logger = get_logger(__name__)
 
 # Expected config file name
 CONFIG_FILE_NAME = "config.toml"
+
+
+def load_settings(settings_class: type[Settings]) -> Settings:
+    """Read the settings. If they cannot be read, print why and end the program."""
+    try:
+        return settings_class()
+    except ValidationError as error:
+        print(f"[red]Configuration contains [bold]{error.error_count()}[/] errors:[/]")
+        for err in error.errors():
+            # Some errors have no location. Their message names the settings.
+            name = f"[bold]{err['loc'][0]}[/]: " if err["loc"] else ""
+            print(f"{name}[yellow]{escape(str(err['msg']))}[/]")
+    except SettingsError as error:
+        # A value in an environment variable or on the command line that the
+        # settings library cannot read, such as a list that is not valid JSON.
+        print(f"[red]Error: Cannot read the settings: {escape(str(error))}[/]")
+        cause = error.__cause__
+        if cause is not None:
+            print(f"[dim]{type(cause).__name__}: {escape(str(cause))}[/]")
+        print("If the value is a list or a table, it must be valid JSON.")
+    except ConfigurationError as error:
+        print(f"[red]Error: {escape(str(error))}[/]")
+    print()
+    print(
+        "Run [bold]bruno -h[/] or see [bold]config.default.toml[/] for details about configuration parameters."
+    )
+    sys.exit(1)
 
 
 def log_config_status() -> bool:

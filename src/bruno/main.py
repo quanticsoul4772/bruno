@@ -58,13 +58,13 @@ from huggingface_hub.errors import HfHubHTTPError
 from optuna import Trial
 from optuna.exceptions import ExperimentalWarning
 from optuna.trial import FrozenTrial
-from pydantic import ValidationError
 from questionary import Choice, Style
 from rich.markup import escape
 from rich.traceback import install
 
 from .config import Settings
 from .config_verify import (
+    load_settings,
     log_config_status,
     log_effective_settings,
     verify_config_was_parsed,
@@ -147,21 +147,7 @@ def run():
     # from .hf_utils import ensure_clean_cache
     # ensure_clean_cache(verbose=True)
 
-    try:
-        settings = Settings()
-    except ValidationError as error:
-        print(f"[red]Configuration contains [bold]{error.error_count()}[/] errors:[/]")
-
-        for err in error.errors():
-            # Some errors have no location. Their message names the settings.
-            name = f"[bold]{err['loc'][0]}[/]: " if err["loc"] else ""
-            print(f"{name}[yellow]{escape(str(err['msg']))}[/]")
-
-        print()
-        print(
-            "Run [bold]bruno -h[/] or see [bold]config.default.toml[/] for details about configuration parameters."
-        )
-        sys.exit(1)
+    settings = load_settings(Settings)
 
     # Log configuration status and effective settings
     config_found = log_config_status()

@@ -145,10 +145,11 @@ def show_config(ctx):
       bruno show-config --model Qwen/Qwen2.5-7B-Instruct
       bruno show-config  # Uses placeholder model
     """
-    from pydantic import Field, ValidationError
+    from pydantic import Field
 
     from .config import Settings
     from .config_verify import (
+        load_settings,
         log_config_status,
         print_config_summary,
         verify_config_was_parsed,
@@ -161,15 +162,7 @@ def show_config(ctx):
         # A model is required for a run, but not to show the settings.
         model: str = Field(default="placeholder-model", min_length=1)
 
-    try:
-        settings = ShownSettings()
-    except ValidationError as error:
-        print(f"[red]Configuration contains [bold]{error.error_count()}[/] errors:[/]")
-        for err in error.errors():
-            # Some errors have no location. Their message names the settings.
-            name = f"[bold]{err['loc'][0]}[/]: " if err["loc"] else ""
-            print(f"{name}[yellow]{escape(str(err['msg']))}[/]")
-        sys.exit(1)
+    settings = load_settings(ShownSettings)
 
     # Show config status
     config_found = log_config_status()
