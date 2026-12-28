@@ -53,7 +53,11 @@ def save_model_local(
         print("[yellow]Check directory permissions or choose different path[/]")
         return False
 
-    except (OSError, SafetensorError) as e:
+    except Exception as e:
+        # safetensors has an error of its own for the file system, and tokenizers
+        # raises a plain Exception.
+        if not isinstance(e, (OSError, SafetensorError)) and type(e) is not Exception:
+            raise
         if is_disk_full(e):
             print("[red]Insufficient Disk Space[/]")
             print("[yellow]Free up space or choose different location[/]")
@@ -158,8 +162,14 @@ def upload_model_huggingface(
         return False
 
     except Exception as error:
-        print(f"[red]Failed to upload to HuggingFace: {error}[/]")
-        print("[yellow]Check network connection and repository permissions[/]")
+        # The tokenizer is first written to a temporary folder by tokenizers, which
+        # raises a plain Exception.
+        if type(error) is Exception and is_disk_full(error):
+            print("[red]Insufficient Disk Space[/]")
+            print("[yellow]Free up space for model upload[/]")
+        else:
+            print(f"[red]Failed to upload to HuggingFace: {error}[/]")
+            print("[yellow]Check network connection and repository permissions[/]")
         return False
 
 
