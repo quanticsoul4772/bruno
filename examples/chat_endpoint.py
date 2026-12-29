@@ -11,7 +11,8 @@ import sys
 import requests
 from rich.console import Console
 
-console = Console()
+# Text such as :ab: is not meant as an emoji.
+console = Console(emoji=False)
 
 
 def chat_with_endpoint(
@@ -39,7 +40,7 @@ def chat_with_endpoint(
 
     console.print()
     console.print("[cyan]Moonlight Abliterated Chat[/]")
-    console.print(f"[dim]Endpoint: {endpoint_url}[/]")
+    console.print(f"Endpoint: {endpoint_url}", style="dim", markup=False)
     console.print(f"[dim]Model: {model_name}[/]")
     console.print()
     console.print("[bold]Commands:[/]")
@@ -73,13 +74,12 @@ def chat_with_endpoint(
                 console.print("[dim]History cleared.[/]")
                 continue
 
-            # Add user message
-            messages.append({"role": "user", "content": user_input})
+            question = {"role": "user", "content": user_input}
 
             # Call endpoint
             payload = {
                 "model": model_name,
-                "messages": messages,
+                "messages": [*messages, question],
                 "max_tokens": 500,
                 "temperature": 0.7,
                 "stream": False,
@@ -96,20 +96,21 @@ def chat_with_endpoint(
                 assistant_message = result["choices"][0]["message"]["content"]
 
                 # Print response
-                console.print(assistant_message)
+                console.print(assistant_message, markup=False)
 
-                # Add to history
+                # Add to history. A question without an answer is left out.
+                messages.append(question)
                 messages.append({"role": "assistant", "content": assistant_message})
             else:
                 console.print(f"[red]Error {response.status_code}:[/]")
-                console.print(f"[red]{response.text}[/]")
+                console.print(response.text, style="red", markup=False)
 
-        except KeyboardInterrupt:
+        except (KeyboardInterrupt, EOFError):
             console.print()
             console.print("[dim]Goodbye![/]")
             break
         except Exception as e:
-            console.print(f"[red]Error: {e}[/]")
+            console.print(f"Error: {e}", style="red", markup=False)
 
 
 if __name__ == "__main__":
