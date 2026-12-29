@@ -9,6 +9,7 @@
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -331,7 +332,7 @@ def run_vastai_cmd(
             "-e",
             "bash",
             "-c",
-            f"VAST_API_KEY='{escaped_key}' vastai {' '.join(args)}",
+            f"VAST_API_KEY='{escaped_key}' vastai {shlex.join(args)}",
         ]
     else:
         cmd = cmd_prefix + args
