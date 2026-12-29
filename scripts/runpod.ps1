@@ -1213,6 +1213,9 @@ mutation StopPod {
                 Write-Host ""
                 Write-Host "Volume data preserved." -ForegroundColor Cyan
                 Write-Host "Restart with: .\runpod.ps1 start-pod" -ForegroundColor Yellow
+            } else {
+                Write-Host "ERROR: RunPod did not stop pod $podId. It may still cost money." -ForegroundColor Red
+                exit 1
             }
         }
     }
@@ -1290,6 +1293,9 @@ mutation ResumePod {
             if ($response -and $response.podResume) {
                 Write-Host "Pod starting!" -ForegroundColor Green
                 Write-Host "Wait ~30 seconds, then run '.\runpod.ps1 get-ssh $podId'" -ForegroundColor Yellow
+            } else {
+                Write-Host "ERROR: RunPod did not start pod $podId. It may still cost money." -ForegroundColor Red
+                exit 1
             }
         }
     }

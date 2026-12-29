@@ -20,10 +20,12 @@ function Read-Host { "yes" }
 function runpodctl { $global:LASTEXITCODE = [int](Get-Content "$PSScriptRoot/answer.txt") }
 function Invoke-RestMethod {
     if ((Get-Content "$PSScriptRoot/answer.txt") -ne "0") { throw "refused" }
-    '{"data": {"podTerminate": null}}' | ConvertFrom-Json
+    '{"data": {"podStop": {"id": 7}, "podResume": {"id": 7}}}' | ConvertFrom-Json
 }
 $env:RUNPOD_API_KEY = "none"
 """
+
+NO_RUNPODCTL = "function Get-Command { }\n"
 
 COMMANDS = [
     ("vast-stop", "stop", "stopping", "Instance Stopped"),
@@ -32,12 +34,12 @@ COMMANDS = [
 ]
 
 
-def run_script(folder, command, answer):
+def run_script(folder, command, answer, more=""):
     """Run a command of a copy of the script, which has no .env file next to it."""
     shutil.copy(SCRIPT, folder)
     (folder / "answer.txt").write_text(answer, encoding="utf-8")
     (folder / "try.ps1").write_text(
-        f'{STAND_INS}& "$PSScriptRoot/runpod.ps1" {command} 7\nexit $LASTEXITCODE\n',
+        f'{STAND_INS}{more}& "$PSScriptRoot/runpod.ps1" {command} 7\nexit $LASTEXITCODE\n',
         encoding="utf-8",
     )
     return subprocess.run(
@@ -71,6 +73,7 @@ def test_terminate_answers_the_question_of_vastai(tmp_path):
     assert "SENT: echo y | vastai destroy instance 7" in result.stdout
 
 
+@pytest.mark.parametrize("more", ["", NO_RUNPODCTL])
 @pytest.mark.parametrize(
     "command, success",
     [
@@ -79,12 +82,12 @@ def test_terminate_answers_the_question_of_vastai(tmp_path):
         ("terminate-pod", "Pod terminated."),
     ],
 )
-def test_change_of_a_pod(tmp_path, command, success):
-    result = run_script(tmp_path, command, "0")
+def test_change_of_a_pod(tmp_path, command, success, more):
+    result = run_script(tmp_path, command, "0", more)
     assert result.returncode == 0
     assert success in result.stdout
 
-    result = run_script(tmp_path, command, "1")
+    result = run_script(tmp_path, command, "1", more)
     assert result.returncode == 1
     assert success not in result.stdout
     assert "It may still cost money." in result.stdout
