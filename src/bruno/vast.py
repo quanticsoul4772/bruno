@@ -45,7 +45,8 @@ except ImportError:
     FABRIC_AVAILABLE = False
     Connection = None
 
-console = Console()
+# Text such as :ab: is not meant as an emoji.
+console = Console(emoji=False)
 
 # GPU Tier Configurations
 GPU_TIERS = {
@@ -1725,7 +1726,9 @@ def watch_dashboard(ctx, instance_id: Optional[str], interval: int):
     console.print("[dim]Starting live dashboard (Ctrl+C to exit)...[/]")
 
     try:
-        with Live(make_dashboard(), refresh_per_second=0.5, screen=True) as live:
+        with Live(
+            make_dashboard(), console=console, refresh_per_second=0.5, screen=True
+        ) as live:
             while True:
                 time.sleep(interval)
                 live.update(make_dashboard())

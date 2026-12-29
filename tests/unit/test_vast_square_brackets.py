@@ -346,3 +346,23 @@ def test_study_database_that_cannot_be_fetched(monkeypatch):
     output = output_of(vast.visualize_study, "--remote", "study", "x[b]y")
     assert "frominstancex[b]y..." in output
     assert NAME in output
+
+
+def test_text_between_colons_is_no_emoji(monkeypatch):
+    vastai_answers(monkeypatch, (0, "MD5:ab:cd", ""))
+    assert "MD5:ab:cd" in output_of(vast.list_instances)
+
+
+def test_text_between_colons_in_the_dashboard(monkeypatch):
+    server_answers(monkeypatch, "a:ab:b, 5, 1024, 2048, a:ab:b, a:ab:b")
+    shown = []
+
+    def live(panel, console, **options):
+        with console.capture() as capture:
+            console.print(panel, height=40)
+        shown.append(squeeze(capture.get()))
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(vast, "Live", live)
+    output_of(vast.watch_dashboard, "7")
+    assert shown[0].count("a:ab:b") == 9
