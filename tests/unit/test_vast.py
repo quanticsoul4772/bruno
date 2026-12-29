@@ -596,9 +596,8 @@ class TestGetInstances:
         with patch("bruno.vast.run_vastai_cmd") as mock_cmd:
             mock_cmd.return_value = (1, "", "Unauthorized")
             with patch("bruno.vast.console.print"):  # Suppress output
-                result = get_instances(config)
-
-        assert result == []
+                with pytest.raises(SystemExit):
+                    get_instances(config)
 
     def test_get_instances_invalid_json(self):
         """Test handling of invalid JSON response."""
@@ -609,9 +608,8 @@ class TestGetInstances:
         with patch("bruno.vast.run_vastai_cmd") as mock_cmd:
             mock_cmd.return_value = (0, "not valid json", "")
             with patch("bruno.vast.console.print"):  # Suppress output
-                result = get_instances(config)
-
-        assert result == []
+                with pytest.raises(SystemExit):
+                    get_instances(config)
 
 
 class TestGetRunningInstance:

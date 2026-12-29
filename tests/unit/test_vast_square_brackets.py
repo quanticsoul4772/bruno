@@ -136,7 +136,10 @@ def output_of(command, *arguments: str, answer: str = "") -> str:
     result = CliRunner().invoke(
         command, arguments, input=answer, obj={"config": config}
     )
-    assert result.exception is None, repr(result.exception)
+    # A command that fails ends with SystemExit.
+    assert isinstance(result.exception, (SystemExit, type(None))), repr(
+        result.exception
+    )
     return squeeze(result.output)
 
 
@@ -174,15 +177,15 @@ def test_output_of_the_vastai_command(monkeypatch, command):
 
 
 def test_output_after_a_start(monkeypatch):
-    vastai_answers(monkeypatch, (0, NAME, ""))
+    vastai_answers(monkeypatch, (0, f"starting instance 7. {NAME}", ""))
     assert NAME in output_of(vast.start_instance, "7")
 
 
 def test_error_of_the_vastai_command(monkeypatch):
-    vastai_answers(monkeypatch, (1, "", NAME))
-    output = output_of(vast.stop_instance)
-    assert f"APIError:{NAME}" in output
-    assert f"CLI:{NAME}" in output
+    vastai_answers(monkeypatch, (1, "", NAME), (0, "[]", ""), (0, NAME, NAME))
+    assert NAME in output_of(vast.stop_instance)
+    assert f"CLI:{NAME}" in output_of(vast.stop_instance)
+    assert output_of(vast.stop_instance, "7").count(NAME) == 2
 
 
 def test_ssh_address_that_cannot_be_read(monkeypatch, capsys):

@@ -15,7 +15,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import NoReturn, Optional
 
 import click
 from rich.console import Console
@@ -300,8 +300,13 @@ def find_vastai_cli() -> list[str]:
     return ["vastai"]
 
 
-def run_vastai_cmd(args: list[str], config: VastConfig) -> tuple[int, str, str]:
-    """Run a vastai CLI command and return (returncode, stdout, stderr)."""
+def run_vastai_cmd(
+    args: list[str], config: VastConfig, answer: Optional[str] = None
+) -> tuple[int, str, str]:
+    """Run a vastai CLI command and return (returncode, stdout, stderr).
+
+    The answer is for a question of the command, which nobody sees.
+    """
     env = os.environ.copy()
     if config.api_key:
         env["VAST_API_KEY"] = config.api_key
@@ -333,7 +338,7 @@ def run_vastai_cmd(args: list[str], config: VastConfig) -> tuple[int, str, str]:
 
     try:
         result = subprocess.run(
-            cmd, capture_output=True, text=True, env=env, timeout=120
+            cmd, input=answer, capture_output=True, text=True, env=env, timeout=120
         )
         return result.returncode, result.stdout, result.stderr
     except FileNotFoundError:
@@ -347,18 +352,67 @@ def run_vastai_cmd(args: list[str], config: VastConfig) -> tuple[int, str, str]:
         return 1, "", "Command timed out"
 
 
+def vastai_failed(code: int, stdout: str, stderr: str) -> bool:
+    """Report whether a vastai CLI command failed.
+
+    It ends with status 0 after an error of Vast.ai too. Old releases print the error
+    to stdout. New ones print it to stderr and leave stdout empty.
+    """
+    return (
+        code != 0
+        or stdout.lstrip().lower().startswith("failed with error")
+        or (not stdout.strip() and bool(stderr.strip()))
+    )
+
+
+def end_with_error(text: str, *outputs: str, hint: str = "") -> NoReturn:
+    """Print an error with the outputs of the vastai CLI and end with status 1."""
+    console.print(f"[red]{escape(text)}[/]")
+    for output in outputs:
+        if output.strip():
+            console.print(output.strip(), markup=False)
+    if hint:
+        console.print(f"[yellow]{escape(hint)}[/]")
+    sys.exit(1)
+
+
+def change_instance(action: str, instance_id: str, config: VastConfig) -> str:
+    """Stop, start or destroy an instance and return what the vastai CLI prints.
+
+    End with status 1 unless Vast.ai confirms the change. The CLI ends with status 0
+    even when Vast.ai refuses, so only its text tells. New releases ask before they
+    destroy an instance.
+    """
+    doing, done = {
+        "stop": ("stopping", "stopped"),
+        "start": ("starting", "started"),
+        "destroy": ("destroying", "destroyed"),
+    }[action]
+    answer = "y\n" if action == "destroy" else None
+    code, stdout, stderr = run_vastai_cmd(
+        [action, "instance", instance_id], config, answer
+    )
+    if f"{doing} instance {instance_id}." in stdout:
+        return stdout
+    risk = "" if action == "start" else "It may still cost money. "
+    end_with_error(
+        f"Error: Vast.ai did not confirm that instance {instance_id} is {done}",
+        stdout.rpartition("[y/N]")[2],
+        stderr,
+        hint=f"{risk}Check it with: bruno-vast list",
+    )
+
+
 def get_instances(config: VastConfig) -> list[dict]:
-    """Get list of Vast.ai instances."""
+    """Get list of Vast.ai instances. End with status 1 if it cannot be read."""
     code, stdout, stderr = run_vastai_cmd(["show", "instances", "--raw"], config)
-    if code != 0:
+    if vastai_failed(code, stdout, stderr):
         logger.debug(
             "get_instances API call failed",
             exit_code=code,
             stderr=stderr[:200] if stderr else None,
         )
-        if stderr:
-            console.print(f"[red]API Error: {escape(stderr)}[/]")
-        return []
+        end_with_error("Error: Could not get the list of instances", stdout, stderr)
     if not stdout.strip():
         logger.debug("get_instances returned empty response")
         return []
@@ -370,8 +424,7 @@ def get_instances(config: VastConfig) -> list[dict]:
             error=str(e),
             response_preview=stdout[:200] if stdout else None,
         )
-        console.print("[yellow]Warning: Could not parse API response[/]")
-        return []
+        end_with_error("Error: Could not read the list of instances", stdout, stderr)
 
 
 def get_running_instance(config: VastConfig) -> Optional[dict]:
@@ -878,6 +931,8 @@ def search_gpus(ctx, tier: str):
         ["search", "offers", query, "--order", "dph", "--limit", "20"],
         config,
     )
+    if vastai_failed(code, stdout, stderr):
+        end_with_error("Error: Could not search for GPU offers", stdout, stderr)
     console.print(stdout, markup=False)
 
 
@@ -976,7 +1031,10 @@ def create_pod(ctx, tier: str, num_gpus: int, disk: int | None, relaxed: bool):
         config,
     )
 
-    if code != 0 or not stdout.strip():
+    if vastai_failed(code, stdout, stderr):
+        end_with_error("Error: Could not search for GPU offers", stdout, stderr)
+
+    if not stdout.strip():
         console.print("[red]Error: No suitable GPU offers found[/]")
         if not relaxed:
             console.print("[yellow]Tip: Try --relaxed flag to relax filters[/]")
@@ -1025,16 +1083,17 @@ def create_pod(ctx, tier: str, num_gpus: int, disk: int | None, relaxed: bool):
         result = json.loads(stdout)
         instance_id = result.get("new_contract")
     except json.JSONDecodeError:
-        import re
-
-        match = re.search(r"(\d+)", stdout)
+        match = re.search(r"new_contract\D+(\d+)", stdout)
         if match:
             instance_id = match.group(1)
 
     if not instance_id:
-        console.print("[red]Error: Could not get instance ID[/]")
-        console.print(stdout, markup=False)
-        return
+        end_with_error(
+            "Error: Could not get instance ID",
+            stdout,
+            stderr,
+            hint="Check whether an instance was created: bruno-vast list",
+        )
 
     console.print(f"  Instance ID: [green]{instance_id}[/]")
 
@@ -1076,6 +1135,8 @@ def list_instances(ctx):
     """List your Vast.ai instances."""
     config = ctx.obj["config"]
     code, stdout, stderr = run_vastai_cmd(["show", "instances"], config)
+    if vastai_failed(code, stdout, stderr):
+        end_with_error("Error: Could not get the list of instances", stdout, stderr)
     console.print(stdout, markup=False)
 
 
@@ -1913,14 +1974,14 @@ def stop_instance(ctx, instance_id: Optional[str]):
         return
 
     console.print(f"Stopping instance [cyan]{instance_id}[/]...")
-    code, stdout, stderr = run_vastai_cmd(
-        ["stop", "instance", str(instance_id)], config
-    )
+    change_instance("stop", instance_id, config)
 
     console.print(
         Panel.fit(
-            f"[bold green]Instance Stopped - Billing Paused[/]\n\n"
-            f"Restart with: bruno-vast start {instance_id}",
+            f"[bold green]Instance Stopped - GPU Billing Paused[/]\n\n"
+            f"The disk is billed until the instance is deleted.\n"
+            f"Restart with: bruno-vast start {instance_id}\n"
+            f"Delete with: bruno-vast terminate {instance_id}",
             title="Stopped",
             border_style="green",
         )
@@ -1957,10 +2018,7 @@ def start_instance(ctx, instance_id: Optional[str]):
         return
 
     console.print(f"Starting instance [cyan]{instance_id}[/]...")
-    code, stdout, stderr = run_vastai_cmd(
-        ["start", "instance", str(instance_id)], config
-    )
-    console.print(stdout, markup=False)
+    console.print(change_instance("start", instance_id, config), markup=False)
     console.print("\n[green]Instance starting![/]")
     console.print("Wait ~30 seconds, then run: bruno-vast list")
 
@@ -1995,9 +2053,7 @@ def terminate_instance(ctx, instance_id: str):
         return
 
     console.print(f"Destroying instance [red]{instance_id}[/]...")
-    code, stdout, stderr = run_vastai_cmd(
-        ["destroy", "instance", str(instance_id)], config
-    )
+    change_instance("destroy", instance_id, config)
     console.print("[green]Instance destroyed.[/]")
 
 
