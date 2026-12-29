@@ -653,7 +653,7 @@ def run_ssh_command(
     try:
         # Wrap command with GNU timeout for time limiting
         # timeout command exits with 124 if command times out
-        timeout_command = f"timeout {timeout} bash -c {repr(command)}"
+        timeout_command = f"timeout {timeout} bash -c {shlex.quote(command)}"
         result = conn.run(timeout_command, hide=hide, warn=True)
 
         # Check if command timed out (exit code 124)
@@ -1325,7 +1325,8 @@ def run_abliteration(ctx, model: str, instance_id: Optional[str]):
         cmd = (
             f"export HF_HOME=/workspace/.cache/huggingface && "
             f"cd /workspace && "
-            f"bruno {model} --auto-select true --auto-select-path {output_path}"
+            f"bruno {shlex.quote(model)} --auto-select true "
+            f"--auto-select-path {shlex.quote(output_path)}"
         )
         # Stream the output
         conn.run(cmd, hide=False, warn=True)
@@ -1589,7 +1590,7 @@ def watch_dashboard(ctx, instance_id: Optional[str], interval: int):
             models = run_ssh_command(conn, f"ls -1 {MODELS_DIR}/ 2>/dev/null | head -5")
             disk = run_ssh_command(
                 conn,
-                'df -h /workspace 2>/dev/null | tail -1 | awk \'{print $3"/"$2" ("$5" used)}\'',
+                'df -h /workspace 2>/dev/null | tail -1 | awk \'{print $3"/"$2" ("$5" used)"}\'',
             )
         except (OSError, TimeoutError, EOFError):
             # Connection errors: socket issues, timeouts, connection closed
@@ -1874,7 +1875,9 @@ def download_model(
         local_path = Path(local_dir) / model_name
 
         # Get model size
-        size = run_ssh_command(conn, f"du -sh {remote_path} 2>/dev/null | cut -f1")
+        size = run_ssh_command(
+            conn, f"du -sh {shlex.quote(remote_path)} 2>/dev/null | cut -f1"
+        )
         console.print(f"\nModel: [cyan]{escape(model_name)}[/]")
         console.print(f"Size: [cyan]{escape(size.strip())}[/]")
         console.print(f"Remote: [dim]{escape(remote_path)}[/]")
