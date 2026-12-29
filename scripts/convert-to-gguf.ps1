@@ -25,9 +25,9 @@ $ProjectRoot = Split-Path -Parent $PSScriptRoot
 if (-not $ProjectRoot) { $ProjectRoot = "." }
 
 Write-Host ""
-Write-Host "╔══════════════════════════════════════════════════════════════╗" -ForegroundColor Cyan
-Write-Host "║     GGUF Conversion for Ollama                               ║" -ForegroundColor Cyan
-Write-Host "╚══════════════════════════════════════════════════════════════╝" -ForegroundColor Cyan
+Write-Host "+==============================================================+" -ForegroundColor Cyan
+Write-Host "|     GGUF Conversion for Ollama                               |" -ForegroundColor Cyan
+Write-Host "+==============================================================+" -ForegroundColor Cyan
 Write-Host ""
 
 # Validate model path
@@ -59,9 +59,9 @@ $F16Output = Join-Path $OutputDir "$ModelName-f16.gguf"
 $QuantizedOutput = Join-Path $OutputDir "$ModelName-$Quantization.gguf"
 
 # Step 1: Convert to F16 GGUF
-Write-Host "═══════════════════════════════════════════════════════════════" -ForegroundColor Yellow
+Write-Host "===============================================================" -ForegroundColor Yellow
 Write-Host "  Step 1: Converting to F16 GGUF" -ForegroundColor Yellow
-Write-Host "═══════════════════════════════════════════════════════════════" -ForegroundColor Yellow
+Write-Host "===============================================================" -ForegroundColor Yellow
 Write-Host ""
 Write-Host "This may take 10-30 minutes for a 32B model..." -ForegroundColor Gray
 Write-Host ""
@@ -77,14 +77,14 @@ if ($LASTEXITCODE -ne 0) {
 
 $f16Size = (Get-Item $F16Output).Length / 1GB
 Write-Host ""
-Write-Host "✓ F16 GGUF created: $F16Output ($([math]::Round($f16Size, 2)) GB)" -ForegroundColor Green
+Write-Host "* F16 GGUF created: $F16Output ($([math]::Round($f16Size, 2)) GB)" -ForegroundColor Green
 Write-Host ""
 
 # Step 2: Quantize (if not F16)
 if ($Quantization -ne "F16") {
-    Write-Host "═══════════════════════════════════════════════════════════════" -ForegroundColor Yellow
+    Write-Host "===============================================================" -ForegroundColor Yellow
     Write-Host "  Step 2: Quantizing to $Quantization" -ForegroundColor Yellow
-    Write-Host "═══════════════════════════════════════════════════════════════" -ForegroundColor Yellow
+    Write-Host "===============================================================" -ForegroundColor Yellow
     Write-Host ""
 
     # Check for quantize binary or use Python
@@ -120,15 +120,15 @@ FROM $F16Output
         Remove-Item $TempModelfile -Force
 
         Write-Host ""
-        Write-Host "✓ Model imported to Ollama as: $ModelName-$Quantization" -ForegroundColor Green
+        Write-Host "* Model imported to Ollama as: $ModelName-$Quantization" -ForegroundColor Green
 
         $endTime = Get-Date
         $duration = $endTime - $startTime
 
         Write-Host ""
-        Write-Host "═══════════════════════════════════════════════════════════════" -ForegroundColor Green
+        Write-Host "===============================================================" -ForegroundColor Green
         Write-Host "  CONVERSION COMPLETE" -ForegroundColor Green
-        Write-Host "═══════════════════════════════════════════════════════════════" -ForegroundColor Green
+        Write-Host "===============================================================" -ForegroundColor Green
         Write-Host ""
         Write-Host "Duration: $([math]::Round($duration.TotalMinutes, 1)) minutes" -ForegroundColor Cyan
         Write-Host ""
@@ -148,7 +148,7 @@ FROM $F16Output
 
     $quantSize = (Get-Item $QuantizedOutput).Length / 1GB
     Write-Host ""
-    Write-Host "✓ Quantized GGUF created: $QuantizedOutput ($([math]::Round($quantSize, 2)) GB)" -ForegroundColor Green
+    Write-Host "* Quantized GGUF created: $QuantizedOutput ($([math]::Round($quantSize, 2)) GB)" -ForegroundColor Green
 
     # Clean up F16 file to save space
     Write-Host ""
@@ -163,9 +163,9 @@ $endTime = Get-Date
 $duration = $endTime - $startTime
 
 Write-Host ""
-Write-Host "═══════════════════════════════════════════════════════════════" -ForegroundColor Green
+Write-Host "===============================================================" -ForegroundColor Green
 Write-Host "  CONVERSION COMPLETE" -ForegroundColor Green
-Write-Host "═══════════════════════════════════════════════════════════════" -ForegroundColor Green
+Write-Host "===============================================================" -ForegroundColor Green
 Write-Host ""
 Write-Host "Duration: $([math]::Round($duration.TotalMinutes, 1)) minutes" -ForegroundColor Cyan
 Write-Host "Output: $QuantizedOutput" -ForegroundColor Cyan

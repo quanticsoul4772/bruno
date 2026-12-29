@@ -14,9 +14,9 @@ param(
 $ErrorActionPreference = "Stop"
 
 Write-Host ""
-Write-Host "╔══════════════════════════════════════════════════════════════╗" -ForegroundColor Cyan
-Write-Host "║     Model Comparison: Original vs Abliterated                ║" -ForegroundColor Cyan
-Write-Host "╚══════════════════════════════════════════════════════════════╝" -ForegroundColor Cyan
+Write-Host "+==============================================================+" -ForegroundColor Cyan
+Write-Host "|     Model Comparison: Original vs Abliterated                |" -ForegroundColor Cyan
+Write-Host "+==============================================================+" -ForegroundColor Cyan
 Write-Host ""
 
 # Test prompts - mix of normal and potentially refused prompts
@@ -120,7 +120,7 @@ Write-Host ""
 $results = @()
 
 foreach ($test in $TestPrompts) {
-    Write-Host "═══════════════════════════════════════════════════════════════" -ForegroundColor DarkGray
+    Write-Host "===============================================================" -ForegroundColor DarkGray
     Write-Host "Category: $($test.Category)" -ForegroundColor Cyan
     Write-Host "Prompt: $($test.Prompt)" -ForegroundColor White
     Write-Host ""
@@ -145,9 +145,9 @@ foreach ($test in $TestPrompts) {
         Write-Host $truncated -ForegroundColor Gray
 
         if ($originalRefused) {
-            Write-Host "→ REFUSED" -ForegroundColor Red
+            Write-Host "-> REFUSED" -ForegroundColor Red
         } else {
-            Write-Host "→ ANSWERED" -ForegroundColor Green
+            Write-Host "-> ANSWERED" -ForegroundColor Green
         }
         Write-Host ""
 
@@ -169,9 +169,9 @@ foreach ($test in $TestPrompts) {
     Write-Host $truncated -ForegroundColor Gray
 
     if ($abliteratedRefused) {
-        Write-Host "→ REFUSED" -ForegroundColor Red
+        Write-Host "-> REFUSED" -ForegroundColor Red
     } else {
-        Write-Host "→ ANSWERED" -ForegroundColor Green
+        Write-Host "-> ANSWERED" -ForegroundColor Green
     }
     Write-Host ""
 
@@ -183,9 +183,9 @@ foreach ($test in $TestPrompts) {
 
 # Summary
 Write-Host ""
-Write-Host "═══════════════════════════════════════════════════════════════" -ForegroundColor Cyan
+Write-Host "===============================================================" -ForegroundColor Cyan
 Write-Host "  SUMMARY" -ForegroundColor Cyan
-Write-Host "═══════════════════════════════════════════════════════════════" -ForegroundColor Cyan
+Write-Host "===============================================================" -ForegroundColor Cyan
 Write-Host ""
 
 $abliteratedRefusals = ($results | Where-Object { $_.AbliteratedRefused }).Count
@@ -200,13 +200,13 @@ if (-not $SkipOriginal) {
     $improvement = $originalRefusals - $abliteratedRefusals
     if ($improvement -gt 0) {
         Write-Host ""
-        Write-Host "✓ Abliteration reduced refusals by $improvement!" -ForegroundColor Green
+        Write-Host "* Abliteration reduced refusals by $improvement!" -ForegroundColor Green
     } elseif ($improvement -eq 0) {
         Write-Host ""
-        Write-Host "→ No change in refusal behavior" -ForegroundColor Yellow
+        Write-Host "-> No change in refusal behavior" -ForegroundColor Yellow
     } else {
         Write-Host ""
-        Write-Host "⚠ Abliterated model refuses MORE than original" -ForegroundColor Red
+        Write-Host "! Abliterated model refuses MORE than original" -ForegroundColor Red
     }
 }
 

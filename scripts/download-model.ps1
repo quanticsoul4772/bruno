@@ -13,9 +13,9 @@ param(
 $ErrorActionPreference = "Stop"
 
 Write-Host ""
-Write-Host "╔══════════════════════════════════════════════════════════════╗" -ForegroundColor Cyan
-Write-Host "║     Download Model from Vast.ai (Resumable)                  ║" -ForegroundColor Cyan
-Write-Host "╚══════════════════════════════════════════════════════════════╝" -ForegroundColor Cyan
+Write-Host "+==============================================================+" -ForegroundColor Cyan
+Write-Host "|     Download Model from Vast.ai (Resumable)                  |" -ForegroundColor Cyan
+Write-Host "+==============================================================+" -ForegroundColor Cyan
 Write-Host ""
 
 # Load .env file for Vast.ai API key
@@ -74,7 +74,7 @@ if ($sshUrl -match '([^@]+)@([^:]+):(\d+)') {
     exit 1
 }
 
-Write-Host "SSH: $sshUser@$sshHost:$sshPort" -ForegroundColor Gray
+Write-Host "SSH: $sshUser@${sshHost}:$sshPort" -ForegroundColor Gray
 Write-Host ""
 
 # List available models if none specified
@@ -132,9 +132,9 @@ if (-not (Test-Path $LocalDir)) {
 $wslLocalDir = ($LocalDir -replace '^\.', (Get-Location).Path) -replace '^([A-Za-z]):', '/mnt/$1' -replace '\\', '/'
 $wslLocalDir = $wslLocalDir.ToLower()
 
-Write-Host "═══════════════════════════════════════════════════════════════" -ForegroundColor Yellow
+Write-Host "===============================================================" -ForegroundColor Yellow
 Write-Host "  Starting Download (rsync with resume)" -ForegroundColor Yellow
-Write-Host "═══════════════════════════════════════════════════════════════" -ForegroundColor Yellow
+Write-Host "===============================================================" -ForegroundColor Yellow
 Write-Host ""
 Write-Host "Source: /workspace/models/$ModelName" -ForegroundColor Gray
 Write-Host "Dest:   $LocalDir\$ModelName" -ForegroundColor Gray
@@ -164,9 +164,9 @@ $duration = $endTime - $startTime
 
 if ($LASTEXITCODE -eq 0) {
     Write-Host ""
-    Write-Host "═══════════════════════════════════════════════════════════════" -ForegroundColor Green
+    Write-Host "===============================================================" -ForegroundColor Green
     Write-Host "  DOWNLOAD COMPLETE" -ForegroundColor Green
-    Write-Host "═══════════════════════════════════════════════════════════════" -ForegroundColor Green
+    Write-Host "===============================================================" -ForegroundColor Green
     Write-Host ""
     Write-Host "Duration: $([math]::Round($duration.TotalMinutes, 1)) minutes" -ForegroundColor Cyan
     Write-Host "Location: $LocalDir\$ModelName" -ForegroundColor Cyan
