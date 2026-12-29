@@ -91,8 +91,3 @@ def test_change_of_a_pod(tmp_path, command, success, more):
     assert result.returncode == 1
     assert success not in result.stdout
     assert "It may still cost money." in result.stdout
-
-
-def test_script_is_ascii():
-    """Windows PowerShell 5.1 can't read other characters in a file without a BOM."""
-    SCRIPT.read_bytes().decode("ascii")

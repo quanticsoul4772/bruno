@@ -18,9 +18,9 @@ echo 'INSTALL_COMPLETE'
 
 $result = ssh -T $PodSSH $commands 2>&1
 if ($result -match "INSTALL_COMPLETE") {
-    Write-Host "  ✓ Git and bruno installed" -ForegroundColor Green
+    Write-Host "  * Git and bruno installed" -ForegroundColor Green
 } else {
-    Write-Host "  ✗ Installation failed" -ForegroundColor Red
+    Write-Host "  x Installation failed" -ForegroundColor Red
     Write-Host $result
     exit 1
 }
@@ -62,10 +62,10 @@ echo 'CONFIG_COMPLETE'
 
 $result = ssh -T $PodSSH $configCommands 2>&1
 if ($result -match "CONFIG_COMPLETE") {
-    Write-Host "  ✓ Config created" -ForegroundColor Green
+    Write-Host "  * Config created" -ForegroundColor Green
     Write-Host ($result | Select-String -Pattern "model =")
 } else {
-    Write-Host "  ✗ Config creation failed" -ForegroundColor Red
+    Write-Host "  x Config creation failed" -ForegroundColor Red
     exit 1
 }
 
@@ -88,18 +88,18 @@ echo 'TEST_COMPLETE'
 $testResult = ssh -T $PodSSH $testCommands 2>&1
 
 if ($testResult -match "TEST_COMPLETE") {
-    Write-Host "  ✓ Test trial completed successfully!" -ForegroundColor Green
+    Write-Host "  * Test trial completed successfully!" -ForegroundColor Green
 
     # Check for errors
     $errors = $testResult | Select-String -Pattern "OutOfMemory|RuntimeError.*meta|Traceback"
     if ($errors) {
-        Write-Host "  ⚠ Warning: Errors detected in test run" -ForegroundColor Yellow
+        Write-Host "  ! Warning: Errors detected in test run" -ForegroundColor Yellow
         Write-Host $errors
     } else {
-        Write-Host "  ✓ No errors detected" -ForegroundColor Green
+        Write-Host "  * No errors detected" -ForegroundColor Green
     }
 } else {
-    Write-Host "  ✗ Test run failed or timed out" -ForegroundColor Red
+    Write-Host "  x Test run failed or timed out" -ForegroundColor Red
     Write-Host "  Check: ssh -T $PodSSH 'tail -100 /workspace/heretic_test.log'"
     exit 1
 }
@@ -118,7 +118,7 @@ echo 'PRODUCTION_STARTED'
 $prodResult = ssh -T $PodSSH $prodCommands 2>&1
 
 if ($prodResult -match "PRODUCTION_STARTED") {
-    Write-Host "  ✓ Production run started!" -ForegroundColor Green
+    Write-Host "  * Production run started!" -ForegroundColor Green
     Write-Host "`n" + ("="*70) -ForegroundColor Cyan
     Write-Host "  ABLITERATION RUNNING" -ForegroundColor Green
     Write-Host ("="*70) -ForegroundColor Cyan
@@ -129,6 +129,6 @@ if ($prodResult -match "PRODUCTION_STARTED") {
     Write-Host "`nExpected completion: ~13-15 hours from now" -ForegroundColor Gray
     Write-Host "Estimated cost: `$25-28 total`n" -ForegroundColor Gray
 } else {
-    Write-Host "  ✗ Failed to start production run" -ForegroundColor Red
+    Write-Host "  x Failed to start production run" -ForegroundColor Red
     Write-Host $prodResult
 }
