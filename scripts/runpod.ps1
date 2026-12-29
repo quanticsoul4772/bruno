@@ -335,6 +335,25 @@ function Get-FirstVastInstance {
     return $null
 }
 
+function Set-VastInstance {
+    param([string]$Action, [string]$Doing, [string]$InstanceId)
+
+    # vastai ends with status 0 after an error too. Only its text tells.
+    $command = "vastai $Action instance $InstanceId 2>&1"
+    if ($Action -eq "destroy") {
+        # vastai asks before it destroys an instance. You have said yes already.
+        $command = "echo y | $command"
+    }
+    $output = wsl -e bash -c $command | Out-String
+    Write-Host $output
+
+    if (-not $output.Contains("$Doing instance $InstanceId.")) {
+        Write-Host "ERROR: Vast.ai did not confirm: $Action instance $InstanceId" -ForegroundColor Red
+        Write-Host "It may still cost money. Check it with: .\runpod.ps1 vast-list" -ForegroundColor Yellow
+        exit 1
+    }
+}
+
 function Update-VastScriptConfig {
     param(
         [string]$HostAddress,
@@ -1133,6 +1152,10 @@ query Pod {
 
             Write-Host "Stopping pod $podId..." -ForegroundColor Yellow
             Invoke-Runpodctl "stop pod $podId"
+            if ($LASTEXITCODE -ne 0) {
+                Write-Host "ERROR: runpodctl did not stop pod $podId. It may still cost money." -ForegroundColor Red
+                exit 1
+            }
 
             Write-Host ""
             Write-Host "========================================" -ForegroundColor Green
@@ -1217,6 +1240,10 @@ mutation StopPod {
 
             Write-Host "Starting pod $podId..." -ForegroundColor Green
             Invoke-Runpodctl "start pod $podId"
+            if ($LASTEXITCODE -ne 0) {
+                Write-Host "ERROR: runpodctl did not start pod $podId. It may still cost money." -ForegroundColor Red
+                exit 1
+            }
             Write-Host "Pod starting!" -ForegroundColor Green
             Write-Host "Wait ~30 seconds, then run '.\runpod.ps1 get-ssh $podId'" -ForegroundColor Yellow
         } else {
@@ -1293,6 +1320,10 @@ mutation TerminatePod {
 
         $response = Invoke-RunPodGraphQL -Query $query
 
+        if (-not $response) {
+            Write-Host "ERROR: RunPod did not delete pod $podId. It may still cost money." -ForegroundColor Red
+            exit 1
+        }
         Write-Host "Pod terminated." -ForegroundColor Green
     }
 
@@ -2078,15 +2109,16 @@ wsl -e vastai %*
             $env:VAST_API_KEY = $VAST_API_KEY
         }
 
-        $output = wsl -e bash -c "vastai stop instance $instanceId"
-        Write-Host $output
+        Set-VastInstance -Action "stop" -Doing "stopping" -InstanceId $instanceId
 
         Write-Host ""
         Write-Host "========================================" -ForegroundColor Green
-        Write-Host "  Instance Stopped - Billing Paused" -ForegroundColor Green
+        Write-Host "  Instance Stopped - GPU Billing Paused" -ForegroundColor Green
         Write-Host "========================================" -ForegroundColor Green
         Write-Host ""
+        Write-Host "The disk is billed until the instance is deleted." -ForegroundColor Yellow
         Write-Host "Restart with: .\runpod.ps1 vast-start $instanceId" -ForegroundColor Yellow
+        Write-Host "Delete with: .\runpod.ps1 vast-terminate $instanceId" -ForegroundColor Yellow
     }
 
     "vast-start" {
@@ -2108,8 +2140,7 @@ wsl -e vastai %*
             $env:VAST_API_KEY = $VAST_API_KEY
         }
 
-        $output = wsl -e bash -c "vastai start instance $instanceId"
-        Write-Host $output
+        Set-VastInstance -Action "start" -Doing "starting" -InstanceId $instanceId
 
         Write-Host ""
         Write-Host "Instance starting! Wait ~30 seconds, then run '.\runpod.ps1 vast-list'" -ForegroundColor Yellow
@@ -2137,8 +2168,7 @@ wsl -e vastai %*
             $env:VAST_API_KEY = $VAST_API_KEY
         }
 
-        $output = wsl -e bash -c "vastai destroy instance $instanceId"
-        Write-Host $output
+        Set-VastInstance -Action "destroy" -Doing "destroying" -InstanceId $instanceId
 
         Write-Host "Instance destroyed." -ForegroundColor Green
     }
@@ -2397,9 +2427,9 @@ ls -la /workspace/*.db 2>/dev/null; ls -la /workspace/models/ 2>/dev/null; echo 
 
             # Header
             Write-Host ""
-            Write-Host "  ╔══════════════════════════════════════════════════════════════╗" -ForegroundColor Cyan
-            Write-Host "  ║              VAST.AI ABLITERATION DASHBOARD                  ║" -ForegroundColor Cyan
-            Write-Host "  ╚══════════════════════════════════════════════════════════════╝" -ForegroundColor Cyan
+            Write-Host "  +==============================================================+" -ForegroundColor Cyan
+            Write-Host "  |              VAST.AI ABLITERATION DASHBOARD                  |" -ForegroundColor Cyan
+            Write-Host "  +==============================================================+" -ForegroundColor Cyan
             Write-Host ""
             Write-Host "  Instance: $instanceId    Time: $(Get-Date -Format 'HH:mm:ss')    Watch: $elapsedStr" -ForegroundColor Gray
             Write-Host ""
@@ -2432,32 +2462,32 @@ ls -la /workspace/*.db 2>/dev/null; ls -la /workspace/models/ 2>/dev/null; echo 
             }
 
             # Process Status Section
-            Write-Host "  ┌─ PROCESS ───────────────────────────────────────────────────┐" -ForegroundColor White
+            Write-Host "  +- PROCESS ---------------------------------------------------+" -ForegroundColor White
             if ($processRunning) {
-                Write-Host "  │  Status:  " -NoNewline -ForegroundColor White
-                Write-Host "● RUNNING" -NoNewline -ForegroundColor Green
-                Write-Host "                                             │" -ForegroundColor White
-                Write-Host "  │  Model:   $($modelName.PadRight(50))│" -ForegroundColor White
-                Write-Host "  │  Runtime: $($runtime.PadRight(50))│" -ForegroundColor White
-                Write-Host "  │  CPU:     $($cpuUsage.PadRight(20))Mem: $($memUsage.PadRight(22))│" -ForegroundColor White
+                Write-Host "  |  Status:  " -NoNewline -ForegroundColor White
+                Write-Host "* RUNNING" -NoNewline -ForegroundColor Green
+                Write-Host "                                             |" -ForegroundColor White
+                Write-Host "  |  Model:   $($modelName.PadRight(50))|" -ForegroundColor White
+                Write-Host "  |  Runtime: $($runtime.PadRight(50))|" -ForegroundColor White
+                Write-Host "  |  CPU:     $($cpuUsage.PadRight(20))Mem: $($memUsage.PadRight(22))|" -ForegroundColor White
             } else {
-                Write-Host "  │  Status:  " -NoNewline -ForegroundColor White
-                Write-Host "○ NOT RUNNING" -NoNewline -ForegroundColor Yellow
-                Write-Host "                                         │" -ForegroundColor White
-                Write-Host "  │                                                              │" -ForegroundColor White
+                Write-Host "  |  Status:  " -NoNewline -ForegroundColor White
+                Write-Host "o NOT RUNNING" -NoNewline -ForegroundColor Yellow
+                Write-Host "                                         |" -ForegroundColor White
+                Write-Host "  |                                                              |" -ForegroundColor White
 
                 # Check if process just finished
                 if ($lastProcessRunning -and -not $processRunning) {
-                    Write-Host "  │  " -NoNewline -ForegroundColor White
-                    Write-Host "★ ABLITERATION COMPLETE! ★" -NoNewline -ForegroundColor Green
-                    Write-Host "                                  │" -ForegroundColor White
+                    Write-Host "  |  " -NoNewline -ForegroundColor White
+                    Write-Host "* ABLITERATION COMPLETE! *" -NoNewline -ForegroundColor Green
+                    Write-Host "                                  |" -ForegroundColor White
                 }
             }
-            Write-Host "  └──────────────────────────────────────────────────────────────┘" -ForegroundColor White
+            Write-Host "  +--------------------------------------------------------------+" -ForegroundColor White
             Write-Host ""
 
             # GPU Status Section
-            Write-Host "  ┌─ GPUs ────────────────────────────────────────────────────────┐" -ForegroundColor White
+            Write-Host "  +- GPUs --------------------------------------------------------+" -ForegroundColor White
             $gpuIndex = 0
             foreach ($gpuLine in $gpuSection) {
                 # Match: GPU_NAME, UTIL%, MEM_USED, MEM_TOTAL, TEMP, POWER
@@ -2477,48 +2507,48 @@ ls -la /workspace/*.db 2>/dev/null; ls -la /workspace/models/ 2>/dev/null; echo 
                     # Create progress bar for GPU util
                     $barLen = 20
                     $filledLen = [math]::Round(($gpuUtil / 100) * $barLen)
-                    $bar = ("█" * $filledLen) + ("░" * ($barLen - $filledLen))
+                    $bar = ("#" * $filledLen) + ("." * ($barLen - $filledLen))
 
                     $utilColor = if ($gpuUtil -gt 80) { "Green" } elseif ($gpuUtil -gt 30) { "Yellow" } else { "Gray" }
 
-                    Write-Host "  │  GPU $gpuIndex : $($gpuName.Substring(0, [Math]::Min(25, $gpuName.Length)).PadRight(25))" -NoNewline -ForegroundColor White
-                    Write-Host "$temp°C" -NoNewline -ForegroundColor Cyan
+                    Write-Host "  |  GPU $gpuIndex : $($gpuName.Substring(0, [Math]::Min(25, $gpuName.Length)).PadRight(25))" -NoNewline -ForegroundColor White
+                    Write-Host "$temp C" -NoNewline -ForegroundColor Cyan
                     Write-Host "  ${power}W" -NoNewline -ForegroundColor Gray
-                    Write-Host "       │" -ForegroundColor White
+                    Write-Host "       |" -ForegroundColor White
 
-                    Write-Host "  │         Util: " -NoNewline -ForegroundColor White
+                    Write-Host "  |         Util: " -NoNewline -ForegroundColor White
                     Write-Host "$bar" -NoNewline -ForegroundColor $utilColor
                     Write-Host " $($gpuUtil.ToString().PadLeft(3))%" -NoNewline -ForegroundColor $utilColor
-                    Write-Host "                  │" -ForegroundColor White
+                    Write-Host "                  |" -ForegroundColor White
 
-                    Write-Host "  │         VRAM: $memUsedGB / $memTotalGB GB ($memPercent%)" -NoNewline -ForegroundColor White
+                    Write-Host "  |         VRAM: $memUsedGB / $memTotalGB GB ($memPercent%)" -NoNewline -ForegroundColor White
                     $padding = 62 - "         VRAM: $memUsedGB / $memTotalGB GB ($memPercent%)".Length
                     Write-Host (" " * [Math]::Max(1, $padding)) -NoNewline
-                    Write-Host "│" -ForegroundColor White
+                    Write-Host "|" -ForegroundColor White
 
                     $gpuIndex++
                 }
             }
             if ($gpuIndex -eq 0) {
-                Write-Host "  │  (No GPU data available)                                    │" -ForegroundColor Gray
+                Write-Host "  |  (No GPU data available)                                    |" -ForegroundColor Gray
             }
-            Write-Host "  └──────────────────────────────────────────────────────────────┘" -ForegroundColor White
+            Write-Host "  +--------------------------------------------------------------+" -ForegroundColor White
             Write-Host ""
 
             # Output Models Section
-            Write-Host "  ┌─ OUTPUT MODELS ────────────────────────────────────────────────┐" -ForegroundColor White
+            Write-Host "  +- OUTPUT MODELS ------------------------------------------------+" -ForegroundColor White
             $modelCount = 0
             foreach ($model in $modelsSection) {
                 $modelTrimmed = $model.Trim()
                 if ($modelTrimmed -and $modelTrimmed -ne "(none)") {
-                    Write-Host "  │    ✓ $($modelTrimmed.PadRight(56))│" -ForegroundColor Green
+                    Write-Host "  |    * $($modelTrimmed.PadRight(56))|" -ForegroundColor Green
                     $modelCount++
                 }
             }
             if ($modelCount -eq 0) {
-                Write-Host "  │    (No models saved yet - will appear when complete)        │" -ForegroundColor Gray
+                Write-Host "  |    (No models saved yet - will appear when complete)        |" -ForegroundColor Gray
             }
-            Write-Host "  └──────────────────────────────────────────────────────────────┘" -ForegroundColor White
+            Write-Host "  +--------------------------------------------------------------+" -ForegroundColor White
             Write-Host ""
 
             # Disk Usage
@@ -2527,7 +2557,7 @@ ls -la /workspace/*.db 2>/dev/null; ls -la /workspace/models/ 2>/dev/null; echo 
             }
 
             Write-Host ""
-            Write-Host "  ────────────────────────────────────────────────────────────────" -ForegroundColor DarkGray
+            Write-Host "  ----------------------------------------------------------------" -ForegroundColor DarkGray
             Write-Host "  Refreshing in $interval seconds... (Ctrl+C to exit)" -ForegroundColor DarkGray
             Write-Host ""
 
