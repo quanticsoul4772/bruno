@@ -8,6 +8,7 @@ to avoid making real API calls or requiring the vastai CLI.
 """
 
 import json
+import shlex
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -465,6 +466,24 @@ class TestRunVastaiCmd:
 
         assert code == 1
         assert "timed out" in stderr.lower()
+
+    def test_run_vastai_cmd_in_wsl(self):
+        """Test that the shell in WSL hands on every argument in one piece."""
+        from bruno.vast import VastConfig, run_vastai_cmd
+
+        config = VastConfig(api_key="secret-key")
+        args = ["search", "offers", "num_gpus>=1 dph<=1.0", "--limit", "1"]
+
+        with patch("bruno.vast.find_vastai_cli", return_value=["wsl", "-e", "vastai"]):
+            with patch("subprocess.run") as mock_run:
+                mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
+
+                run_vastai_cmd(args, config)
+
+        command = mock_run.call_args[0][0]
+        assert command[:4] == ["wsl", "-e", "bash", "-c"]
+        # Without quotes the shell reads < and > as redirects.
+        assert shlex.split(command[4]) == ["VAST_API_KEY=secret-key", "vastai", *args]
 
 
 class TestGetSSHInfo:
