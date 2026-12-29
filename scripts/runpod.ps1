@@ -475,8 +475,9 @@ function Invoke-VastSSHCommand {
         Write-Host "Connecting to $sshUser@$sshHost port $sshPort..." -ForegroundColor Gray
     }
 
-    # Escape single quotes in commands for bash
-    $escapedCommands = $Commands -replace "'", "'\\''"
+    # Quote the commands for bash: a single quote inside single quotes is '\''.
+    # Carriage returns would reach the server as part of the commands.
+    $escapedCommands = ($Commands -replace "`r", "") -replace "'", "'\''"
 
     # Simple direct SSH command - no heredoc complexity
     $sshCmd = "ssh -o StrictHostKeyChecking=no -o ConnectTimeout=$TimeoutSeconds -p $sshPort $sshUser@$sshHost '$escapedCommands'"
@@ -758,6 +759,7 @@ function Ensure-WSLSSHKey {
 function Invoke-WSLSSHCommand {
     param(
         [string]$Commands,
+        [int]$TimeoutSeconds = 30,
         [switch]$Quiet
     )
 
@@ -776,15 +778,13 @@ function Invoke-WSLSSHCommand {
     # 1. Allocate a proper PTY via -tt
     # 2. Send multiple commands
     # 3. Exit cleanly
-    $heredocCmd = @"
-wsl -e bash -c 'ssh -tt -o StrictHostKeyChecking=no -o ConnectTimeout=30 $sshTarget <<"SSHEOF"
-$Commands
-exit
-SSHEOF'
-"@
+    # The end word is quoted, so the commands reach the server unchanged.
+    # Carriage returns would reach the server as part of the commands.
+    $text = $Commands -replace "`r", ""
+    $heredocCmd = "ssh -tt -o StrictHostKeyChecking=no -o ConnectTimeout=30 $sshTarget <<'SSHEOF'`n$text`nexit`nSSHEOF`n"
 
-    # Execute directly (this is what was proven to work)
-    $output = Invoke-Expression $heredocCmd
+    # Hand the text to bash as one argument, so nothing of it is expanded here.
+    $output = wsl -e bash -c $heredocCmd 2>&1
     return $output
 }
 
@@ -795,6 +795,52 @@ function Test-WSLAvailable {
     } catch {
         return $false
     }
+}
+
+# ===== COMMANDS THAT ARE ONLY A SUCCESS WHEN THE SERVER SAYS SO =====
+# The server prints its status at the end, and that line is the only proof we
+# accept: the status of ssh itself can be left over from an earlier command,
+# and nobody knows whether RunPod's proxy passes the status of the server on.
+$BRUNO_STATUS_PREFIX = "BRUNO_STATUS="
+
+function Invoke-CheckedServerCommands {
+    param(
+        [string]$Commands,
+        [string]$SuccessMessage,
+        [string]$InstanceId = "",
+        [int]$TimeoutSeconds = 300,
+        [switch]$Vast
+    )
+
+    if (-not $USE_WSL_SSH -or -not (Test-WSLAvailable)) {
+        Write-Host "ERROR: WSL is required for this command, but it is not available." -ForegroundColor Red
+        Write-Host "Install WSL: open PowerShell as Admin, run 'wsl --install', then reboot." -ForegroundColor Yellow
+        exit 1
+    }
+
+    # Every step has to succeed: 'set -e' ends the subshell at the first error.
+    # The echo then reports the status of the subshell. It is sent as $? and so
+    # never looks like the line we search for, which "ssh -tt" also echoes back.
+    $commandText = "( set -e`n" + $Commands + "`n)`necho " + $BRUNO_STATUS_PREFIX + '$?'
+
+    if ($Vast) {
+        $output = Invoke-VastSSHCommand -Commands $commandText -InstanceId $InstanceId -TimeoutSeconds $TimeoutSeconds
+    } else {
+        $output = Invoke-WSLSSHCommand -Commands $commandText -TimeoutSeconds $TimeoutSeconds
+    }
+
+    $outputText = ($output | Out-String)
+    Write-Host $outputText
+
+    if ($outputText -match ($BRUNO_STATUS_PREFIX + "0\b")) {
+        Write-Host ""
+        Write-Host $SuccessMessage -ForegroundColor Green
+        exit 0
+    }
+
+    Write-Host ""
+    Write-Host "ERROR: the server did not confirm that the commands succeeded." -ForegroundColor Red
+    exit 1
 }
 
 switch ($Action) {
@@ -1346,10 +1392,9 @@ mutation TerminatePod {
         Write-Host "========================================" -ForegroundColor Cyan
         Write-Host ""
 
-        if ($USE_WSL_SSH -and (Test-WSLAvailable)) {
-            Write-Host "[1/4] Connecting via WSL SSH..." -ForegroundColor Yellow
+        Write-Host "[1/4] Connecting via WSL SSH..." -ForegroundColor Yellow
 
-            $setupCommands = @"
+        $setupCommands = @"
 echo '[2/4] Configuring HuggingFace cache...'
 export HF_HOME=/workspace/.cache/huggingface
 export TRANSFORMERS_CACHE=/workspace/.cache/huggingface
@@ -1373,22 +1418,7 @@ echo 'Next: .\runpod.ps1 test'
 echo '  or: .\\runpod.ps1 run [model-name]'
 "@
 
-            $output = Invoke-WSLSSHCommand -Commands $setupCommands -TimeoutSeconds 300
-            Write-Host $output
-
-            Write-Host ""
-            Write-Host "Ready! Run: .\runpod.ps1 test" -ForegroundColor Green
-        } else {
-            Write-Host "ERROR: WSL not available!" -ForegroundColor Red
-            Write-Host ""
-            Write-Host "Install WSL:" -ForegroundColor Yellow
-            Write-Host "  1. Open PowerShell as Admin" -ForegroundColor White
-            Write-Host "  2. Run: wsl --install" -ForegroundColor White
-            Write-Host "  3. Reboot" -ForegroundColor White
-            Write-Host ""
-            Write-Host "Or connect manually:" -ForegroundColor Yellow
-            Write-Host "  ssh $RUNPOD_SSH_PROXY -i ~/.ssh/id_ed25519" -ForegroundColor White
-        }
+        Invoke-CheckedServerCommands -Commands $setupCommands -SuccessMessage "Ready! Run: .\runpod.ps1 test" -TimeoutSeconds 300
     }
 
     "test" {
@@ -1608,20 +1638,13 @@ tail -20 vllm.log
     "hf-login" {
         if ($HF_TOKEN) {
             Write-Host "Using token from script configuration..." -ForegroundColor Green
-            if ($USE_WSL_SSH -and (Test-WSLAvailable)) {
-                $output = Invoke-WSLSSHCommand -Commands "hf auth login --token $HF_TOKEN"
-                Write-Host $output
-            }
+            $token = $HF_TOKEN
         } else {
             Write-Host "Enter HuggingFace token:" -ForegroundColor Yellow
             $token = Read-Host
-            if ($USE_WSL_SSH -and (Test-WSLAvailable)) {
-                $output = Invoke-WSLSSHCommand -Commands "hf auth login --token $token"
-                Write-Host $output
-            }
         }
 
-        Write-Host "HuggingFace login complete!" -ForegroundColor Green
+        Invoke-CheckedServerCommands -Commands "hf auth login --token $token" -SuccessMessage "HuggingFace login complete!" -TimeoutSeconds 60
     }
 
     "hf-test" {
@@ -2260,11 +2283,7 @@ echo ''
 echo 'Next: .\\runpod.ps1 vast-run [model]'
 "@
 
-        $output = Invoke-VastSSHCommand -Commands $setupCommands -InstanceId $instanceId -TimeoutSeconds 180
-        Write-Host $output
-
-        Write-Host ""
-        Write-Host "Ready! Run: .\runpod.ps1 vast-run <model>" -ForegroundColor Green
+        Invoke-CheckedServerCommands -Commands $setupCommands -SuccessMessage "Ready! Run: .\runpod.ps1 vast-run <model>" -InstanceId $instanceId -TimeoutSeconds 180 -Vast
     }
 
     "vast-run" {
@@ -2593,16 +2612,13 @@ ls -la /workspace/*.db 2>/dev/null; ls -la /workspace/models/ 2>/dev/null; echo 
 
         if ($HF_TOKEN) {
             Write-Host "Configuring HuggingFace token on Vast.ai instance..." -ForegroundColor Green
-            $output = Invoke-VastSSHCommand -Commands "hf auth login --token $HF_TOKEN" -InstanceId $instanceId
-            Write-Host $output
+            $token = $HF_TOKEN
         } else {
             Write-Host "Enter HuggingFace token:" -ForegroundColor Yellow
             $token = Read-Host
-            $output = Invoke-VastSSHCommand -Commands "hf auth login --token $token" -InstanceId $instanceId
-            Write-Host $output
         }
 
-        Write-Host "HuggingFace login complete!" -ForegroundColor Green
+        Invoke-CheckedServerCommands -Commands "hf auth login --token $token" -SuccessMessage "HuggingFace login complete!" -InstanceId $instanceId -TimeoutSeconds 60 -Vast
     }
 
     "vast-hf-test" {
